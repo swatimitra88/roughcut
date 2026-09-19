@@ -1,0 +1,1389 @@
+/* ============================================================================
+   Roughcut — sidebar.css
+   Direction: "Verdigris — Precision Instrument" (with the approved grafts)
+
+   INJECTION SAFETY CONTRACT
+   - Every selector in this file is scoped under #yt-summarizer-sidebar or
+     #yt-sum-reopen. There are no bare element selectors, no :root, no global
+     resets. Nothing here can reach YouTube's own DOM.
+   - Custom properties are declared twice: once on #yt-summarizer-sidebar and
+     once on #yt-sum-reopen (the reopen tab lives outside the panel subtree).
+   - The single permitted wildcard is the scoped box-sizing normalize.
+   - No external fonts (YouTube CSP). No backdrop-filter (composites over a
+     playing video). Warm brown-black shadows, never neutral black.
+   ========================================================================= */
+
+/* ── TOKENS ───────────────────────────────────────────────────────────── */
+#yt-summarizer-sidebar,
+#yt-sum-reopen {
+  /* Ground & surfaces */
+  --yts-ground:        #090C0B;
+  --yts-surface-1:     #0E1311;
+  --yts-surface-2:     #131A17;
+  --yts-surface-3:     #1A231E;
+  --yts-surface-sunk:  #070A09;
+  --yts-scrim:         rgba(5, 8, 7, 0.72);
+
+  /* Borders */
+  --yts-hairline:      #17201C;
+  --yts-border:        #202C27;
+  --yts-border-strong: #2E3D36;
+  --yts-inset-hi:      rgba(214, 245, 230, 0.045);
+  --yts-inset-lo:      rgba(0, 0, 0, 0.55);
+
+  /* Text — faint lifted to #5A6862 wherever it carries text (AA at 10px).
+     --yts-tick keeps the original darker value for non-semantic marks. */
+  --yts-text:            #E4EDE7;
+  --yts-text-muted:      #9BAAA2;
+  --yts-text-dim:        #6B7A73;
+  --yts-text-faint:      #5A6862;
+  --yts-tick:            #4C5852;
+  --yts-text-on-emerald: #04150E;
+  --yts-text-on-gold:    #1A1204;
+
+  /* Emerald — split by area.
+     em-fill/*  : any emerald region larger than ~2px (desaturated, deep)
+     em-100..700: 1px strokes, 5–6px squares, rail ticks, numerals, text */
+  --yts-em-fill:     #16624A;
+  --yts-em-fill-hi:  #1E7D5E;
+  --yts-em-100:      #A7F3D0;
+  --yts-em-200:      #6EE7B7;
+  --yts-em-300:      #34D399;
+  --yts-em-400:      #10B981;
+  --yts-em-500:      #0DA271;
+  --yts-em-600:      #0A7F58;
+  --yts-em-700:      #075E41;
+  --yts-em-tint:     rgba(16, 185, 129, 0.10);
+  --yts-em-tint-hi:  rgba(16, 185, 129, 0.18);
+  --yts-em-edge:     rgba(16, 185, 129, 0.34);
+  --yts-em-glow:     rgba(16, 185, 129, 0.22);
+
+  /* Gold — TIER ONLY, never state. Sidebar usages: the limit-card hairline,
+     the limit-state icon, the Pro LED. Gold is only ever a wash, a hairline,
+     or text. There is no gold button anywhere in this product. */
+  --yts-gold-200:   #F7E3A8;
+  --yts-gold-300:   #EFCF7A;
+  --yts-gold-400:   #D9B75C;
+  --yts-gold-500:   #BE9B42;
+  --yts-gold-600:   #96792F;
+  --yts-gold-tint:  rgba(217, 183, 92, 0.10);
+  --yts-gold-edge:  rgba(217, 183, 92, 0.32);
+
+  /* Semantic */
+  --yts-danger:      #E8615C;
+  --yts-danger-dim:  #B34641;
+  --yts-danger-tint: rgba(232, 97, 92, 0.10);
+  --yts-danger-edge: rgba(232, 97, 92, 0.30);
+  --yts-success:     #10B981;
+
+  /* Per-AI identity — small chips and 5px squares only, never fills */
+  --yts-ai-claude:      #D97757;
+  --yts-ai-gemini:      #4285F4;
+  --yts-ai-openai:      #10A37F;
+  --yts-ai-claude-tint: rgba(217, 119, 87, 0.12);
+  --yts-ai-gemini-tint: rgba(66, 133, 244, 0.12);
+  --yts-ai-openai-tint: rgba(16, 163, 127, 0.12);
+
+  /* Radii */
+  --yts-r-xs: 3px;
+  --yts-r-sm: 5px;
+  --yts-r-md: 7px;
+  --yts-r-lg: 10px;
+
+  /* Elevation — warm brown-black, so the panel reads as an object over
+     YouTube's cool grey rather than dissolving into it. */
+  --yts-shadow-panel: -1px 0 0 0 var(--yts-border), -18px 0 48px -12px rgba(8, 6, 3, 0.74);
+  --yts-shadow-raise: 0 1px 2px rgba(8, 6, 3, 0.52), inset 0 1px 0 var(--yts-inset-hi);
+  --yts-shadow-press: inset 0 1px 3px rgba(8, 6, 3, 0.58);
+  --yts-shadow-sunk:  inset 0 1px 2px rgba(8, 6, 3, 0.48);
+  --yts-focus-ring:   0 0 0 1px var(--yts-em-400), 0 0 0 4px var(--yts-em-glow);
+
+  /* Motion */
+  --yts-ease:  cubic-bezier(0.32, 0.72, 0, 1);
+  --yts-dur-1: 120ms;
+  --yts-dur-2: 200ms;
+  --yts-dur-3: 320ms;
+
+  /* Type */
+  --yts-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+  --yts-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, "Cascadia Mono", Consolas, monospace;
+}
+
+/* ── SHELL ────────────────────────────────────────────────────────────── */
+#yt-summarizer-sidebar {
+  position: fixed;
+  top: 56px;
+  right: 0;
+  width: 384px;
+  height: calc(100vh - 56px);
+  z-index: 2147483000;
+  display: flex;
+  flex-direction: column;
+  background: var(--yts-ground);
+  border-left: 1px solid var(--yts-border);
+  border-radius: var(--yts-r-lg) 0 0 0;
+  box-shadow: var(--yts-shadow-panel);
+  font: 400 13px/1.5 var(--yts-font);
+  color: var(--yts-text);
+  letter-spacing: 0;
+  text-align: left;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition: transform var(--yts-dur-3) var(--yts-ease);
+  contain: layout style;
+}
+
+/* the only wildcard permitted in this file */
+#yt-summarizer-sidebar * { box-sizing: border-box; }
+
+#yt-summarizer-sidebar.yt-sum-hidden {
+  transform: translateX(calc(100% + 24px));
+}
+
+/* CORRECTNESS GUARD — content.js switches every state with `el.hidden = true`
+   (views, panels, lists, notes). Any display:flex/grid below would silently
+   defeat it and stack all six views. This must stay. */
+#yt-summarizer-sidebar [hidden] { display: none !important; }
+#yt-summarizer-sidebar .yt-sum-view[hidden],
+#yt-summarizer-sidebar .yt-sum-panel[hidden],
+#yt-summarizer-sidebar #yt-sum-footer[hidden],
+#yt-summarizer-sidebar #yt-sum-chapters-list[hidden],
+#yt-summarizer-sidebar #yt-sum-clips-list[hidden],
+#yt-summarizer-sidebar .yt-sum-panel-loading[hidden],
+#yt-summarizer-sidebar .yt-sum-panel-error[hidden],
+#yt-summarizer-sidebar .yt-sum-panel-cta[hidden],
+#yt-summarizer-sidebar .yt-sum-panel-cta-note[hidden] { display: none !important; }
+
+/* scoped element normalize — still scoped, never bare */
+#yt-summarizer-sidebar p,
+#yt-summarizer-sidebar h2,
+#yt-summarizer-sidebar ol,
+#yt-summarizer-sidebar ul,
+#yt-summarizer-sidebar li {
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  list-style: none;
+}
+#yt-summarizer-sidebar button {
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
+  text-align: left;
+  -webkit-font-smoothing: antialiased;
+}
+#yt-summarizer-sidebar button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+#yt-summarizer-sidebar svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+/* blanket focus treatment — every interactive element, one language */
+#yt-summarizer-sidebar button:focus-visible,
+#yt-summarizer-sidebar [tabindex]:focus-visible {
+  outline: none;
+  box-shadow: var(--yts-focus-ring);
+  border-radius: var(--yts-r-xs);
+}
+
+/* ── HEADER ───────────────────────────────────────────────────────────── */
+/* No bottom rule here. Depth comes from the mask-image dissolve on the body,
+   which is one declaration and reads more expensive than a 1px line. */
+#yt-summarizer-sidebar #yt-sum-header {
+  flex-shrink: 0;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px 0 14px;
+  background: linear-gradient(var(--yts-surface-1), var(--yts-ground));
+  box-shadow: inset 0 1px 0 var(--yts-inset-hi);
+  border-radius: var(--yts-r-lg) 0 0 0;
+  position: relative;
+  z-index: 2;
+}
+
+#yt-summarizer-sidebar #yt-sum-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* The status LED. A square, not a circle — this product signals state with
+   squares and lines, never with circles, spinners or glows. */
+#yt-summarizer-sidebar #yt-sum-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 1.5px;
+  background: var(--yts-em-400);
+  box-shadow: 0 0 0 3px var(--yts-em-tint);
+}
+
+/* Nameplate, not a heading. */
+#yt-summarizer-sidebar #yt-sum-title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  color: var(--yts-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#yt-summarizer-sidebar #yt-sum-header-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* Model badge — mono micro-chip. The per-AI color enters ONLY as a 5px
+   square dot; the text stays neutral. Identity chip, not a brand fill. */
+
+
+
+
+
+
+
+#yt-summarizer-sidebar #yt-sum-close {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--yts-r-xs);
+  color: var(--yts-text-dim);
+  transition: background var(--yts-dur-1) var(--yts-ease),
+              color var(--yts-dur-1) var(--yts-ease);
+}
+#yt-summarizer-sidebar #yt-sum-close:hover {
+  background: var(--yts-surface-2);
+  color: var(--yts-text);
+}
+#yt-summarizer-sidebar #yt-sum-close:active { background: var(--yts-surface-3); }
+
+/* ── BODY ─────────────────────────────────────────────────────────────── */
+#yt-summarizer-sidebar #yt-sum-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 14px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--yts-surface-3) transparent;
+  /* scrolled content dissolves under the header instead of sliding
+     beneath a rule */
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 14px);
+}
+#yt-summarizer-sidebar #yt-sum-body::-webkit-scrollbar { width: 9px; }
+#yt-summarizer-sidebar #yt-sum-body::-webkit-scrollbar-track { background: transparent; }
+#yt-summarizer-sidebar #yt-sum-body::-webkit-scrollbar-thumb {
+  background: var(--yts-surface-3);
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: 99px;
+}
+#yt-summarizer-sidebar #yt-sum-body::-webkit-scrollbar-thumb:hover {
+  background: var(--yts-border-strong);
+  background-clip: content-box;
+}
+
+/* ── SHARED TYPE ROLES ────────────────────────────────────────────────── */
+
+/* Role 1 — SECTION LABEL. The spine of the design: small, wide, quiet.
+   Emerald tick opens the line; a fading hairline closes it, so the label
+   never leaves 250px of dead space to its right. */
+#yt-summarizer-sidebar .yt-sum-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.13em;
+  line-height: 1;
+  text-transform: uppercase;
+  color: var(--yts-text-dim);
+}
+#yt-summarizer-sidebar .yt-sum-label::before {
+  content: "";
+  width: 10px;
+  height: 1px;
+  flex-shrink: 0;
+  background: var(--yts-em-400);
+}
+#yt-summarizer-sidebar .yt-sum-label::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, var(--yts-hairline), transparent);
+}
+/* The footer label is a static affordance, not a live section — no tick. */
+#yt-summarizer-sidebar #yt-sum-footer .yt-sum-label {
+  margin-bottom: 8px;
+}
+#yt-summarizer-sidebar #yt-sum-footer .yt-sum-label::before {
+  background: var(--yts-border-strong);
+}
+
+/* Role 5 — BODY PROSE */
+#yt-summarizer-sidebar .yt-sum-state-sub,
+#yt-summarizer-sidebar .yt-sum-panel-cta-text,
+#yt-summarizer-sidebar #yt-sum-full-text {
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.62;
+  color: var(--yts-text-muted);
+}
+
+/* Role 11 — METADATA */
+#yt-summarizer-sidebar .yt-sum-foot-note,
+#yt-summarizer-sidebar .yt-sum-saved-note,
+#yt-summarizer-sidebar .yt-sum-loading-text,
+#yt-summarizer-sidebar .yt-sum-panel-cta-note,
+#yt-summarizer-sidebar .yt-sum-panel-loading {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1.4;
+  color: var(--yts-text-dim);
+}
+/* Any numeral content.js chooses to wrap picks up the instrument treatment
+   for free: "<span class="yt-sum-n">3</span> of 5 free summaries left". */
+#yt-summarizer-sidebar .yt-sum-n {
+  font-family: var(--yts-mono);
+  font-weight: 600;
+  color: var(--yts-em-300);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1, "cv01" 1;
+}
+
+/* ── BUTTONS ──────────────────────────────────────────────────────────── */
+
+/* PRIMARY — rationed emerald, not a gradient slab. A 10% wash, a 30% edge,
+   em-200 text and the machined inset highlight on top. */
+#yt-summarizer-sidebar .yt-sum-primary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: var(--yts-r-sm);
+  background: var(--yts-em-tint);
+  border: 1px solid var(--yts-em-edge);
+  box-shadow: inset 0 1px 0 var(--yts-inset-hi);
+  color: var(--yts-em-200);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  transition: background var(--yts-dur-1) var(--yts-ease),
+              border-color var(--yts-dur-1) var(--yts-ease),
+              color var(--yts-dur-1) var(--yts-ease),
+              transform var(--yts-dur-1) var(--yts-ease);
+}
+#yt-summarizer-sidebar .yt-sum-primary:hover:not(:disabled) {
+  background: var(--yts-em-tint-hi);
+  border-color: var(--yts-em-400);
+  color: var(--yts-em-100);
+  transform: translateY(-0.5px);
+}
+#yt-summarizer-sidebar .yt-sum-primary:active:not(:disabled) {
+  background: var(--yts-em-tint);
+  box-shadow: var(--yts-shadow-press);
+  transform: translateY(0);
+}
+
+/* SECONDARY */
+#yt-summarizer-sidebar .yt-sum-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--yts-r-sm);
+  background: var(--yts-surface-2);
+  border: 1px solid var(--yts-border);
+  box-shadow: inset 0 1px 0 var(--yts-inset-hi);
+  color: var(--yts-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  transition: background var(--yts-dur-1) var(--yts-ease),
+              border-color var(--yts-dur-1) var(--yts-ease),
+              color var(--yts-dur-1) var(--yts-ease);
+}
+#yt-summarizer-sidebar .yt-sum-secondary:hover:not(:disabled) {
+  background: var(--yts-surface-3);
+  border-color: var(--yts-border-strong);
+  color: var(--yts-em-200);
+}
+#yt-summarizer-sidebar .yt-sum-secondary:active:not(:disabled) {
+  box-shadow: var(--yts-shadow-press);
+}
+
+/* GHOST — role 10 */
+#yt-summarizer-sidebar .yt-sum-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--yts-r-sm);
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--yts-text-dim);
+  font-size: 11.5px;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  transition: background var(--yts-dur-1) var(--yts-ease),
+              border-color var(--yts-dur-1) var(--yts-ease),
+              color var(--yts-dur-1) var(--yts-ease);
+}
+#yt-summarizer-sidebar .yt-sum-ghost:hover:not(:disabled) {
+  background: var(--yts-surface-2);
+  border-color: var(--yts-hairline);
+  color: var(--yts-text);
+}
+/* .txt / .md are file extensions — they are code, so they render mono. */
+#yt-summarizer-sidebar #yt-sum-export-txt,
+#yt-summarizer-sidebar #yt-sum-export-md {
+  font-family: var(--yts-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+}
+/* matches the 1600ms timer already in content.js */
+#yt-summarizer-sidebar .yt-sum-flash,
+#yt-summarizer-sidebar .yt-sum-flash:hover {
+  background: var(--yts-em-tint);
+  border-color: var(--yts-em-edge);
+  color: var(--yts-em-300);
+}
+
+/* ── IDLE ─────────────────────────────────────────────────────────────── */
+/* Left-aligned, top-weighted. A machine at rest, not a splash screen. */
+#yt-summarizer-sidebar #yt-sum-idle { display: block; }
+
+#yt-summarizer-sidebar .yt-sum-hero { padding: 4px 0 18px; }
+
+#yt-summarizer-sidebar .yt-sum-hero-icon {
+  width: 30px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 14px;
+  border-radius: var(--yts-r-sm);
+  background: var(--yts-em-tint);
+  border: 1px solid var(--yts-em-edge);
+  color: var(--yts-em-300);
+  box-shadow: inset 0 1px 0 var(--yts-inset-hi);
+}
+
+/* Role 7 — negative tracking is what separates product from class project */
+#yt-summarizer-sidebar .yt-sum-hero-title,
+#yt-summarizer-sidebar .yt-sum-state-title {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.012em;
+  line-height: 1.3;
+  color: var(--yts-text);
+}
+
+/* Role 8 */
+#yt-summarizer-sidebar .yt-sum-hero-sub {
+  margin-top: 6px;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--yts-text-dim);
+}
+
+#yt-summarizer-sidebar #yt-sum-usage {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin-top: 10px;
+}
+#yt-summarizer-sidebar #yt-sum-usage:empty { display: none; }
+#yt-summarizer-sidebar #yt-sum-usage::before {
+  content: "";
+  width: 3px;
+  height: 3px;
+  flex-shrink: 0;
+  border-radius: 0.5px;
+  background: var(--yts-em-400);
+  transform: translateY(-2px);
+}
+
+/* ── LOADING ──────────────────────────────────────────────────────────── */
+/* THE GRADUATION RAIL, state one: the rail is in place and an emerald
+   segment fills it downward. The skeleton is already the shape of the
+   answer, indented to the exact 28px gutter the takeaways will use. */
+#yt-summarizer-sidebar .yt-sum-skeleton {
+  position: relative;
+  display: grid;
+  gap: 8px;
+  padding-left: 28px;
+}
+#yt-summarizer-sidebar .yt-sum-skeleton::before {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 2px;
+  bottom: 2px;
+  width: 1px;
+  background: var(--yts-hairline);
+}
+#yt-summarizer-sidebar .yt-sum-skeleton::after {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 2px;
+  width: 1px;
+  height: 0;
+  background: linear-gradient(var(--yts-em-400), var(--yts-em-600));
+  animation: yts-rail-fill 9s var(--yts-ease) forwards;
+}
+@keyframes yts-rail-fill {
+  from { height: 0; }
+  to   { height: calc(100% - 4px); }
+}
+
+#yt-summarizer-sidebar .yt-sum-sk-label,
+#yt-summarizer-sidebar .yt-sum-sk-card,
+#yt-summarizer-sidebar .yt-sum-sk-line {
+  background: var(--yts-surface-2);
+  animation: yts-breathe 2.4s var(--yts-ease) infinite;
+}
+#yt-summarizer-sidebar .yt-sum-sk-label {
+  height: 8px;
+  width: 88px;
+  border-radius: 2px;
+}
+#yt-summarizer-sidebar .yt-sum-sk-label.wide { width: 120px; }
+
+/* Ghost text, not a grey blob: the card already reads as three ruled lines
+   of a takeaway. No diagonal light sweep — that is the universal
+   "AI is thinking" tell, and tinting it emerald does not exempt it. */
+#yt-summarizer-sidebar .yt-sum-sk-card {
+  height: 46px;
+  border-radius: var(--yts-r-md);
+  background-image: repeating-linear-gradient(
+    180deg,
+    var(--yts-surface-3) 0 9px,
+    transparent 9px 23px
+  );
+  background-size: 86% 100%;
+  background-position: 0 6px;
+  background-repeat: no-repeat;
+}
+#yt-summarizer-sidebar .yt-sum-sk-card.short { height: 34px; }
+#yt-summarizer-sidebar .yt-sum-sk-line {
+  height: 10px;
+  border-radius: 2px;
+}
+#yt-summarizer-sidebar .yt-sum-sk-line.short { width: 62%; }
+
+/* stagger so it reads as a scan, not a blink */
+#yt-summarizer-sidebar .yt-sum-skeleton > *:nth-child(1) { animation-delay: 0ms; }
+#yt-summarizer-sidebar .yt-sum-skeleton > *:nth-child(2) { animation-delay: 90ms; }
+#yt-summarizer-sidebar .yt-sum-skeleton > *:nth-child(3) { animation-delay: 180ms; }
+#yt-summarizer-sidebar .yt-sum-skeleton > *:nth-child(4) { animation-delay: 270ms; }
+#yt-summarizer-sidebar .yt-sum-skeleton > *:nth-child(5) { animation-delay: 360ms; }
+#yt-summarizer-sidebar .yt-sum-skeleton > *:nth-child(6) { animation-delay: 450ms; }
+#yt-summarizer-sidebar .yt-sum-skeleton > *:nth-child(7) { animation-delay: 540ms; }
+#yt-summarizer-sidebar .yt-sum-skeleton > *:nth-child(8) { animation-delay: 630ms; }
+
+@keyframes yts-breathe {
+  0%, 100% { opacity: 0.42; }
+  50%      { opacity: 1; }
+}
+
+#yt-summarizer-sidebar .yt-sum-loading-text,
+#yt-summarizer-sidebar .yt-sum-panel-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#yt-summarizer-sidebar #yt-sum-loading-text { margin-top: 14px; }
+
+/* same LED language as #yt-sum-dot */
+#yt-summarizer-sidebar .yt-sum-pulse {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 1.5px;
+  background: var(--yts-em-400);
+  box-shadow: 0 0 0 3px var(--yts-em-tint);
+  animation: yts-led 1.4s ease-in-out infinite;
+}
+@keyframes yts-led {
+  0%, 100% { opacity: 0.45; }
+  50%      { opacity: 1; }
+}
+#yt-summarizer-sidebar #yt-sum-loading-label { color: var(--yts-text-muted); }
+
+/* ── RESULT ───────────────────────────────────────────────────────────── */
+#yt-summarizer-sidebar #yt-sum-result { display: block; }
+
+/* TABS — the segmented control. Three genuinely peer views, so they get it. */
+#yt-summarizer-sidebar #yt-sum-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0;
+  height: 30px;
+  padding: 3px;
+  margin-bottom: 18px;
+  background: var(--yts-surface-sunk);
+  border: 1px solid var(--yts-hairline);
+  border-radius: var(--yts-r-sm);
+  box-shadow: var(--yts-shadow-sunk);
+}
+#yt-summarizer-sidebar .yt-sum-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  border-radius: var(--yts-r-xs);
+  color: var(--yts-text-dim);
+  font-size: 11.5px;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  transition: color var(--yts-dur-1) var(--yts-ease),
+              background var(--yts-dur-1) var(--yts-ease);
+}
+#yt-summarizer-sidebar .yt-sum-tab:hover:not(.is-active) { color: var(--yts-text-muted); }
+#yt-summarizer-sidebar .yt-sum-tab.is-active {
+  background: var(--yts-surface-2);
+  color: var(--yts-text);
+  box-shadow: var(--yts-shadow-raise);
+}
+#yt-summarizer-sidebar .yt-sum-tab.is-active::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  width: 10px;
+  height: 1px;
+  margin-left: -5px;
+  background: var(--yts-em-400);
+}
+
+/* BLOCKS — rules, not gaps. Density. */
+#yt-summarizer-sidebar .yt-sum-block + .yt-sum-block {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--yts-hairline);
+}
+
+/* THE GRADUATION RAIL, state two: the same object, now measuring the answer.
+   Nine takeaways = nine graduation marks on a scale. */
+#yt-summarizer-sidebar #yt-sum-takeaways-list {
+  position: relative;
+  padding-left: 28px;
+}
+#yt-summarizer-sidebar #yt-sum-takeaways-list::before {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 4px;
+  bottom: 0;
+  width: 1px;
+  background: linear-gradient(
+    var(--yts-em-400),
+    var(--yts-em-700) 70%,
+    transparent
+  );
+}
+#yt-summarizer-sidebar #yt-sum-takeaways-list li {
+  position: relative;
+  padding: 9px 0;
+}
+#yt-summarizer-sidebar #yt-sum-takeaways-list li + li { margin-top: 2px; }
+
+/* the tick sits ON the rail */
+#yt-summarizer-sidebar #yt-sum-takeaways-list li::before {
+  content: "";
+  position: absolute;
+  left: -19px;
+  top: 19px;
+  width: 5px;
+  height: 1px;
+  background: var(--yts-em-400);
+}
+
+/* Role 4 — TAKEAWAY INDEX, right-aligned in a 20px gutter so 1–9 and 10+
+   share a baseline column. */
+#yt-summarizer-sidebar .yt-sum-num {
+  position: absolute;
+  left: -28px;
+  top: 10px;
+  width: 20px;
+  text-align: right;
+  font-family: var(--yts-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  color: var(--yts-em-300);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1, "cv01" 1;
+  transition: color var(--yts-dur-1) var(--yts-ease);
+}
+#yt-summarizer-sidebar #yt-sum-takeaways-list li:hover .yt-sum-num {
+  color: var(--yts-em-100);
+}
+
+/* Role 3 — TAKEAWAY TEXT. The payload. Target :last-child specifically:
+   content.js does li.append(num, txt), so `li > span` would also match
+   .yt-sum-num. */
+#yt-summarizer-sidebar #yt-sum-takeaways-list li > span:last-child {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 450;
+  letter-spacing: -0.003em;
+  line-height: 1.52;
+  color: var(--yts-text);
+}
+
+#yt-summarizer-sidebar #yt-sum-full-text { margin: 0; }
+
+/* ── CHAPTERS PANEL ───────────────────────────────────────────────────── */
+/* Ledger rows on the same rail. A timestamp is literally a measurement, so
+   it takes the gutter the indices take in the summary panel. */
+#yt-summarizer-sidebar #yt-sum-chapters-list {
+  position: relative;
+  padding-left: 14px;
+}
+#yt-summarizer-sidebar #yt-sum-chapters-list::before {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: 4px;
+  bottom: 0;
+  width: 1px;
+  background: linear-gradient(
+    var(--yts-em-400),
+    var(--yts-em-700) 70%,
+    transparent
+  );
+}
+#yt-summarizer-sidebar .yt-sum-chapter {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  gap: 10px;
+  padding: 9px 0;
+}
+#yt-summarizer-sidebar .yt-sum-chapter + .yt-sum-chapter { margin-top: 2px; }
+#yt-summarizer-sidebar .yt-sum-chapter::before {
+  content: "";
+  position: absolute;
+  left: -13px;
+  top: 18px;
+  width: 5px;
+  height: 1px;
+  background: var(--yts-em-400);
+}
+#yt-summarizer-sidebar .yt-sum-chapter-title {
+  font-size: 13.5px;
+  font-weight: 450;
+  letter-spacing: -0.003em;
+  line-height: 1.52;
+  color: var(--yts-text);
+}
+#yt-summarizer-sidebar .yt-sum-chapter-detail {
+  margin-top: 3px;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.62;
+  color: var(--yts-text-muted);
+}
+#yt-summarizer-sidebar .yt-sum-chapter-detail:empty { display: none; }
+
+/* TIMESTAMP KEYCAP — a seek control, so emerald-on-hover is the correct
+   rule. Tabular figures mean a column of timecodes aligns. */
+#yt-summarizer-sidebar .yt-sum-ts {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--yts-r-xs);
+  background: var(--yts-surface-sunk);
+  border: 1px solid var(--yts-hairline);
+  color: var(--yts-text-muted);
+  font-family: var(--yts-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1, "cv01" 1;
+  transition: color var(--yts-dur-1) var(--yts-ease),
+              border-color var(--yts-dur-1) var(--yts-ease),
+              background var(--yts-dur-1) var(--yts-ease);
+}
+#yt-summarizer-sidebar .yt-sum-ts:hover {
+  background: var(--yts-surface-2);
+  border-color: var(--yts-em-edge);
+  color: var(--yts-em-300);
+}
+#yt-summarizer-sidebar .yt-sum-ts:active {
+  box-shadow: var(--yts-shadow-press);
+}
+
+/* ── CLIPS PANEL ──────────────────────────────────────────────────────── */
+/* The ONLY card in the product. Its scarcity is what lets it carry five
+   stacked fields without the panel becoming a card stack. */
+#yt-summarizer-sidebar #yt-sum-clips-list {
+  display: grid;
+  gap: 10px;
+}
+#yt-summarizer-sidebar .yt-sum-clip {
+  padding: 12px;
+  border-radius: var(--yts-r-md);
+  background: var(--yts-surface-1);
+  border: 1px solid var(--yts-hairline);
+  box-shadow: inset 0 1px 0 var(--yts-inset-hi);
+}
+#yt-summarizer-sidebar .yt-sum-clip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 9px;
+}
+/* A 0–100 score rendered in proportional sans is the exact detail that
+   looks like a class project. Mono, tabular, right-aligned. */
+#yt-summarizer-sidebar .yt-sum-clip-score {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--yts-r-xs);
+  background: var(--yts-surface-sunk);
+  border: 1px solid var(--yts-hairline);
+  font-family: var(--yts-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  color: var(--yts-text-dim);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1, "cv01" 1;
+}
+/* content.js may add data-strength="high" to step the score to the live
+   colour; without it the chip stays correctly neutral. */
+#yt-summarizer-sidebar .yt-sum-clip-score[data-strength="high"] {
+  color: var(--yts-em-300);
+  border-color: var(--yts-em-edge);
+  background: var(--yts-em-tint);
+}
+#yt-summarizer-sidebar .yt-sum-clip-hook {
+  font-size: 13.5px;
+  font-weight: 450;
+  letter-spacing: -0.003em;
+  line-height: 1.52;
+  color: var(--yts-text);
+}
+#yt-summarizer-sidebar .yt-sum-clip-why {
+  margin-top: 6px;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.62;
+  color: var(--yts-text-muted);
+}
+#yt-summarizer-sidebar .yt-sum-clip-caption {
+  margin-top: 9px;
+  padding: 8px 10px;
+  border-radius: var(--yts-r-sm);
+  background: var(--yts-surface-sunk);
+  border: 1px solid var(--yts-hairline);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.55;
+  color: var(--yts-text-muted);
+}
+#yt-summarizer-sidebar .yt-sum-clip-why:empty,
+#yt-summarizer-sidebar .yt-sum-clip-caption:empty { display: none; }
+#yt-summarizer-sidebar .yt-sum-clip-copy {
+  margin-top: 9px;
+  margin-left: -9px;
+}
+
+/* ── PANEL CTA / LOADING / ERROR (chapters + clips) ───────────────────── */
+/* The idle hero at reduced scale. Left-aligned. */
+#yt-summarizer-sidebar .yt-sum-panel-cta { padding: 2px 0; }
+#yt-summarizer-sidebar .yt-sum-panel-cta-text { max-width: 34em; }
+#yt-summarizer-sidebar .yt-sum-panel-cta-note {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin-top: 8px;
+  color: var(--yts-text-faint);
+}
+#yt-summarizer-sidebar .yt-sum-panel-cta-note::before {
+  content: "";
+  width: 3px;
+  height: 3px;
+  flex-shrink: 0;
+  border-radius: 0.5px;
+  background: var(--yts-em-400);
+  transform: translateY(-2px);
+}
+#yt-summarizer-sidebar .yt-sum-panel-cta .yt-sum-secondary { margin-top: 14px; }
+
+#yt-summarizer-sidebar .yt-sum-panel-loading {
+  padding: 4px 0;
+  color: var(--yts-text-muted);
+}
+
+#yt-summarizer-sidebar .yt-sum-panel-error {
+  padding: 10px 12px;
+  border-radius: var(--yts-r-sm);
+  background: var(--yts-danger-tint);
+  border: 1px solid var(--yts-danger-edge);
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.55;
+  color: var(--yts-text-muted);
+}
+
+/* Shared footnote — it sits after all three panels in the markup, so it
+   renders under Chapters and Clips too. Quiet confirmation, not a toast. */
+#yt-summarizer-sidebar .yt-sum-saved-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 18px;
+  padding-top: 12px;
+  border-top: 1px solid var(--yts-hairline);
+  color: var(--yts-text-faint);
+}
+#yt-summarizer-sidebar .yt-sum-saved-note svg { color: var(--yts-em-400); }
+
+/* ── STATES: ERROR / LIMIT / NO KEY ───────────────────────────────────── */
+#yt-summarizer-sidebar .yt-sum-state { padding: 8px 0; }
+
+#yt-summarizer-sidebar .yt-sum-state-icon {
+  width: 30px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 14px;
+  border-radius: var(--yts-r-sm);
+  box-shadow: inset 0 1px 0 var(--yts-inset-hi);
+  /* unconfigured instrument: grey, not alarming */
+  background: var(--yts-surface-2);
+  border: 1px solid var(--yts-border);
+  color: var(--yts-text-dim);
+}
+#yt-summarizer-sidebar .yt-sum-state-icon.error {
+  background: var(--yts-danger-tint);
+  border-color: var(--yts-danger-edge);
+  color: var(--yts-danger);
+}
+/* GOLD: tier signal. A wash and a hairline — never a fill. */
+#yt-summarizer-sidebar .yt-sum-state-icon.pro {
+  background: var(--yts-gold-tint);
+  border-color: var(--yts-gold-edge);
+  color: var(--yts-gold-300);
+}
+
+#yt-summarizer-sidebar .yt-sum-state-sub { margin: 6px 0 16px; }
+
+/* Developer honesty: the raw error string gets a sunk mono well. The human
+   sentence is already above it in .yt-sum-state-title. */
+#yt-summarizer-sidebar #yt-sum-error-msg {
+  padding: 8px 10px;
+  border-radius: var(--yts-r-sm);
+  background: var(--yts-surface-sunk);
+  border: 1px solid var(--yts-hairline);
+  box-shadow: var(--yts-shadow-sunk);
+  font-family: var(--yts-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--yts-text-dim);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 72px;
+  overflow: auto;
+}
+#yt-summarizer-sidebar #yt-sum-error-msg:empty { display: none; }
+#yt-summarizer-sidebar #yt-sum-retry:hover:not(:disabled) {
+  color: var(--yts-em-200);
+}
+
+/* LIMIT REACHED — gold frames, emerald acts. The card takes a gold hairline
+   along its top edge; the button inside stays emerald, because gold
+   identifies the tier and emerald performs the work. */
+#yt-summarizer-sidebar #yt-sum-upgrade .yt-sum-state {
+  position: relative;
+  padding: 18px 14px 16px;
+  border-radius: var(--yts-r-md);
+  background: var(--yts-surface-1);
+  border: 1px solid var(--yts-hairline);
+  box-shadow: inset 0 1px 0 var(--yts-inset-hi);
+  overflow: hidden;
+}
+#yt-summarizer-sidebar #yt-sum-upgrade .yt-sum-state::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 12px;
+  right: 12px;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--yts-gold-500) 30%,
+    var(--yts-gold-400) 50%,
+    var(--yts-gold-500) 70%,
+    transparent
+  );
+}
+/* Do NOT gild the sentence. */
+#yt-summarizer-sidebar #yt-sum-upgrade .yt-sum-state-title { color: var(--yts-text); }
+
+/* NO KEY — the one available action gets the active signal. */
+#yt-summarizer-sidebar #yt-sum-open-settings {
+  color: var(--yts-em-300);
+}
+#yt-summarizer-sidebar #yt-sum-open-settings:hover:not(:disabled) {
+  border-color: var(--yts-em-edge);
+  background: var(--yts-em-tint);
+  color: var(--yts-em-200);
+}
+
+/* ── FOOTER ───────────────────────────────────────────────────────────── */
+#yt-summarizer-sidebar #yt-sum-footer {
+  flex-shrink: 0;
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--yts-border);
+  background: var(--yts-surface-1);
+  box-shadow: inset 0 1px 0 var(--yts-inset-hi);
+}
+
+#yt-summarizer-sidebar #yt-sum-open-in-btns {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+/* On hover the BORDER takes the AI colour and the identity square goes
+   full — never the background. Keeps the footer calm. */
+#yt-summarizer-sidebar .yt-sum-open-btn {
+  --yts-ai: var(--yts-text-faint);
+  --yts-ai-edge: var(--yts-border-strong);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 6px;
+  border-radius: var(--yts-r-sm);
+  background: var(--yts-surface-2);
+  border: 1px solid var(--yts-border);
+  box-shadow: inset 0 1px 0 var(--yts-inset-hi);
+  color: var(--yts-text-muted);
+  font-size: 11.5px;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  transition: border-color var(--yts-dur-1) var(--yts-ease),
+              color var(--yts-dur-1) var(--yts-ease);
+}
+#yt-summarizer-sidebar .yt-sum-open-btn::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  flex-shrink: 0;
+  border-radius: 1px;
+  background: var(--yts-ai);
+  opacity: 0.6;
+  transition: opacity var(--yts-dur-1) var(--yts-ease);
+}
+#yt-summarizer-sidebar .yt-sum-open-btn:hover {
+  border-color: var(--yts-ai-edge);
+  color: var(--yts-text);
+}
+#yt-summarizer-sidebar .yt-sum-open-btn:hover::before { opacity: 1; }
+#yt-summarizer-sidebar .yt-sum-open-btn:active { box-shadow: var(--yts-shadow-press); }
+
+/* markup uses data-ai="chatgpt", not "openai" — target it exactly */
+#yt-summarizer-sidebar .yt-sum-open-btn[data-ai="claude"] {
+  --yts-ai: var(--yts-ai-claude);
+  --yts-ai-edge: rgba(217, 119, 87, 0.45);
+}
+#yt-summarizer-sidebar .yt-sum-open-btn[data-ai="gemini"] {
+  --yts-ai: var(--yts-ai-gemini);
+  --yts-ai-edge: rgba(66, 133, 244, 0.45);
+}
+#yt-summarizer-sidebar .yt-sum-open-btn[data-ai="chatgpt"] {
+  --yts-ai: var(--yts-ai-openai);
+  --yts-ai-edge: rgba(16, 163, 127, 0.45);
+}
+
+#yt-summarizer-sidebar #yt-sum-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+}
+/* Regenerate is destructive-ish — it does not sit flush with copy/export. */
+#yt-summarizer-sidebar #yt-sum-again {
+  width: 28px;
+  padding: 0;
+  margin-left: auto;
+  justify-content: center;
+}
+
+/* ── REOPEN TAB ───────────────────────────────────────────────────────── */
+/* Not a red pill. A machined tab, above YouTube's own chrome. */
+#yt-sum-reopen {
+  position: fixed;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2147483647;
+  width: 30px;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 0;
+  background: var(--yts-surface-2);
+  border: 1px solid var(--yts-border);
+  border-right: none;
+  border-radius: var(--yts-r-lg) 0 0 var(--yts-r-lg);
+  color: var(--yts-em-300);
+  cursor: pointer;
+  box-shadow: -8px 0 24px -8px rgba(8, 6, 3, 0.62), inset 1px 0 0 var(--yts-inset-hi);
+  -webkit-font-smoothing: antialiased;
+  transition: width var(--yts-dur-1) var(--yts-ease),
+              background var(--yts-dur-1) var(--yts-ease),
+              color var(--yts-dur-1) var(--yts-ease);
+}
+#yt-sum-reopen svg { display: block; }
+#yt-sum-reopen:hover {
+  width: 34px;
+  background: var(--yts-surface-3);
+  color: var(--yts-em-200);
+}
+#yt-sum-reopen:focus-visible {
+  outline: none;
+  box-shadow: var(--yts-focus-ring);
+}
+#yt-sum-reopen.yt-sum-reopen-hidden { display: none !important; }
+
+/* ── REDUCED MOTION ───────────────────────────────────────────────────── */
+/* Zeroes every animation under both roots. The rail holds at 40% so the
+   loading state still reads as an instrument mid-measurement. */
+@media (prefers-reduced-motion: reduce) {
+  #yt-summarizer-sidebar,
+  #yt-summarizer-sidebar *,
+  #yt-summarizer-sidebar *::before,
+  #yt-summarizer-sidebar *::after,
+  #yt-sum-reopen,
+  #yt-sum-reopen::before,
+  #yt-sum-reopen::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  #yt-summarizer-sidebar .yt-sum-skeleton::after { height: 40%; }
+  #yt-summarizer-sidebar .yt-sum-sk-label,
+  #yt-summarizer-sidebar .yt-sum-sk-card,
+  #yt-summarizer-sidebar .yt-sum-sk-line { opacity: 0.7; }
+  #yt-summarizer-sidebar .yt-sum-pulse { opacity: 1; }
+}
+
+/* ── NARROW VIEWPORTS ─────────────────────────────────────────────────── */
+@media (max-width: 900px) {
+  #yt-summarizer-sidebar { width: min(384px, 92vw); }
+}
+
+/* ── Save for later ───────────────────────────────────────────────────────── */
+#yt-summarizer-sidebar .yt-sum-save {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  margin-top: 8px;
+}
+
+#yt-summarizer-sidebar .yt-sum-save svg { opacity: 0.75; }
+
+#yt-summarizer-sidebar .yt-sum-save.is-saved {
+  color: var(--yts-em-200);
+  border-color: var(--yts-em-edge);
+  background: var(--yts-em-tint);
+}
+
+#yt-summarizer-sidebar .yt-sum-save.is-saved svg {
+  opacity: 1;
+  fill: currentColor;
+}
+
+/* ── Inline mount: sits inside YouTube's own right-hand column ─────────────── */
+#yt-summarizer-sidebar.yt-sum-inline {
+  position: static;
+  width: 100%;
+  height: auto;
+  max-height: none;
+  top: auto;
+  right: auto;
+  margin: 0 0 16px;
+  border: 1px solid var(--yts-border);
+  border-radius: var(--yts-r-lg);
+  box-shadow: 0 1px 2px rgba(8, 6, 3, 0.4);
+  transition: none;
+}
+
+/* Collapsing inline hides the panel in flow; the reopen tab brings it back. */
+#yt-summarizer-sidebar.yt-sum-inline.yt-sum-hidden {
+  display: none;
+  transform: none;
+}
+
+#yt-summarizer-sidebar.yt-sum-inline #yt-sum-header {
+  border-radius: var(--yts-r-lg) var(--yts-r-lg) 0 0;
+}
+
+/* In flow the panel grows with its content instead of owning a scroll region. */
+#yt-summarizer-sidebar.yt-sum-inline #yt-sum-body {
+  overflow: visible;
+  max-height: none;
+}
+
+/* Inline collapse: the header stays in the column and reopens on click, so the
+   panel never becomes a floating tab over YouTube's chrome. */
+#yt-summarizer-sidebar.yt-sum-inline.yt-sum-collapsed #yt-sum-body,
+#yt-summarizer-sidebar.yt-sum-inline.yt-sum-collapsed #yt-sum-footer {
+  display: none !important;
+}
+
+#yt-summarizer-sidebar.yt-sum-inline.yt-sum-collapsed #yt-sum-header {
+  border-radius: var(--yts-r-lg);
+}
+
+#yt-summarizer-sidebar.yt-sum-inline.yt-sum-collapsed #yt-sum-brand {
+  cursor: pointer;
+}
+
+#yt-summarizer-sidebar.yt-sum-inline.yt-sum-collapsed #yt-sum-close {
+  transform: rotate(45deg);
+}
+
+
+/* ── Brand mark in the idle hero ──────────────────────────────────────────── */
+#yt-summarizer-sidebar .yt-sum-mark { margin-bottom: 12px; }
+#yt-summarizer-sidebar .yt-sum-mark .mk-body   { fill: var(--yts-gold-400); }
+#yt-summarizer-sidebar .yt-sum-mark .mk-play   { fill: var(--yts-ground); }
+#yt-summarizer-sidebar .yt-sum-mark .mk-bar    { fill: #E9F5EF; }
+#yt-summarizer-sidebar .yt-sum-mark .mk-stripe { fill: #0B2018; }
+
+#yt-summarizer-sidebar.yt-sum-inline.yt-sum-collapsed #yt-sum-header {
+  cursor: pointer;
+}
+#yt-summarizer-sidebar.yt-sum-inline.yt-sum-collapsed #yt-sum-header:hover {
+  background: linear-gradient(var(--yts-surface-2), var(--yts-surface-1));
+}
+
+/* ── Multi-select ─────────────────────────────────────────────────────────── */
+
+/* ── Brand lockup in the header ───────────────────────────────────────────── */
+#yt-summarizer-sidebar #yt-sum-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#yt-summarizer-sidebar .yt-sum-logo { flex: none; }
+#yt-summarizer-sidebar .yt-sum-logo .mk-body   { fill: var(--yts-gold-400); }
+#yt-summarizer-sidebar .yt-sum-logo .mk-play   { fill: #0B1A14; }
+#yt-summarizer-sidebar .yt-sum-logo .mk-bar    { fill: #E9F5EF; }
+#yt-summarizer-sidebar .yt-sum-logo .mk-stripe { fill: #0B2018; }
+
+#yt-summarizer-sidebar #yt-sum-title {
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  color: var(--yts-text);
+}
+
+/* The idle view leads with the copy now that the logo sits in the header. */
+#yt-summarizer-sidebar .yt-sum-hero { padding-top: 4px; }
+
+/* ── Overflow containment ─────────────────────────────────────────────────── */
+/* A flex item will not shrink below its content's intrinsic width unless it is
+   given min-width: 0, which is why long chapter titles were spilling past the
+   panel edge instead of wrapping. */
+#yt-summarizer-sidebar .yt-sum-chapter { min-width: 0; }
+#yt-summarizer-sidebar .yt-sum-chapter > div { min-width: 0; flex: 1; }
+#yt-summarizer-sidebar .yt-sum-chapter-title,
+#yt-summarizer-sidebar .yt-sum-chapter-detail,
+#yt-summarizer-sidebar .yt-sum-clip-hook,
+#yt-summarizer-sidebar .yt-sum-clip-why,
+#yt-summarizer-sidebar .yt-sum-clip-caption,
+#yt-summarizer-sidebar #yt-sum-full-text,
+#yt-summarizer-sidebar #yt-sum-takeaways-list li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+#yt-summarizer-sidebar #yt-sum-chapters-list,
+#yt-summarizer-sidebar #yt-sum-clips-list,
+#yt-summarizer-sidebar .yt-sum-panel { min-width: 0; max-width: 100%; }
+
+#yt-summarizer-sidebar .yt-sum-clip { min-width: 0; }
+#yt-summarizer-sidebar .yt-sum-clip-head { min-width: 0; }
+
+/* Nothing inside the panel may push it wider than its column. */
+#yt-summarizer-sidebar,
+#yt-summarizer-sidebar #yt-sum-body { overflow-x: hidden; }
+
+/* Floating mount owns a scroll region; inline grows with the page instead. */
+#yt-summarizer-sidebar:not(.yt-sum-inline) #yt-sum-body { overflow-y: auto; }
+
+/* Replay-backed clips carry evidence the model could not produce, so they are
+   marked in gold — the scarce accent, reserved for what actually matters. */
+#yt-summarizer-sidebar .yt-sum-clip-head { gap: 6px; }
+#yt-summarizer-sidebar .yt-sum-clip-replay {
+  margin-left: auto;
+  padding: 1px 6px;
+  border: 1px solid var(--yts-gold-edge);
+  border-radius: 99px;
+  background: var(--yts-gold-tint);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--yts-gold-300);
+  white-space: nowrap;
+}

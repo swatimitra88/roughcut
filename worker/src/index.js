@@ -1,0 +1,605 @@
+const MODEL = 'gemini-3.6-flash';
+const CACHE_VERSION = 'v1';
+const FREE_PER_MONTH = 5;
+const IP_PER_MONTH = FREE_PER_MONTH * 6;
+
+// Every other limit here counts calls, but a call's cost scales with the length
+// of an attacker-chosen video. Analysing a bounded window at low media
+// resolution is what keeps a call-count cap equivalent to a spend cap.
+const MAX_VIDEO_SECONDS = 1800;
+
+// A weak clip costs the user more than a missing one: they cut it, post it, and
+// it flops. Below this the model's own confidence says it is not worth shipping.
+const CLIP_SCORE_FLOOR = 60;
+
+const SUMMARY_TTL = 60 * 60 * 24 * 90;
+const INFLIGHT_TTL = 180;
+const WAIT_TOTAL_MS = 30000;
+const WAIT_STEP_MS = 1500;
+
+const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+const KINDS = {
+  summarize: {
+    field: 'summary',
+    prompt: `You are a YouTube video summarizer. Watch and analyze this video.
+Return a JSON object with:
+- takeaways: array of 3-5 key points, each under 20 words
+- fullSummary: 100-150 words summarizing the video, plain text
+- videoType: one of tutorial, lecture, interview, news, entertainment, other`,
+    schema: {
+      type: 'object',
+      properties: {
+        takeaways: { type: 'array', items: { type: 'string' } },
+        fullSummary: { type: 'string' },
+        videoType: { type: 'string' },
+      },
+      required: ['takeaways', 'fullSummary', 'videoType'],
+    },
+    validate: (p) => Array.isArray(p.takeaways) && typeof p.fullSummary === 'string',
+  },
+
+  chapters: {
+    field: 'chapters',
+    prompt: `Watch this video and break it into chapters.
+Return a JSON object with a "chapters" array. Each chapter needs:
+- startSec: when it begins, in seconds from the start
+- endSec: when it ends, in seconds
+- title: 3-6 words naming what this section covers
+- detail: one sentence on what is actually said or shown
+Produce 4-8 chapters covering the whole video, in order, without overlaps.`,
+    schema: {
+      type: 'object',
+      properties: {
+        chapters: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              startSec: { type: 'number' }, endSec: { type: 'number' },
+              title: { type: 'string' }, detail: { type: 'string' },
+            },
+            required: ['startSec', 'endSec', 'title', 'detail'],
+          },
+        },
+      },
+      required: ['chapters'],
+    },
+    validate: (p) => Array.isArray(p.chapters),
+    unwrap: (p) => p.chapters,
+  },
+
+  clips: {
+    field: 'clips',
+    prompt: `Find the moments in this video that would work as standalone short-form clips.
+Return a JSON object with a "clips" array of 3-5 entries, best first. Each needs:
+- startSec / endSec: cut points in seconds, aiming for 20-60 seconds
+- hook: the opening line of the clip, under 12 words. Write the words that open it, not a description of it.
+- caption: a post caption under 150 characters, no hashtags
+- why: one sentence on why this works standalone
+- score: 0-100 confidence it would perform
+Hold a real bar. A weak clip wastes the creator's time, so two strong clips beat five mediocre ones, and an empty array is the correct answer when nothing in the video genuinely stands alone. Only include a clip that makes sense to someone who has not seen the rest of the video, and score honestly rather than generously.`,
+    schema: {
+      type: 'object',
+      properties: {
+        clips: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              startSec: { type: 'number' }, endSec: { type: 'number' },
+              hook: { type: 'string' }, caption: { type: 'string' },
+              why: { type: 'string' }, score: { type: 'number' },
+            },
+            required: ['startSec', 'endSec', 'hook', 'caption', 'why', 'score'],
+          },
+        },
+      },
+      required: ['clips'],
+    },
+    validate: (p) => Array.isArray(p.clips),
+    unwrap: (p) => p.clips,
+  },
+};
+
+const KIND_BY_PATH = {
+  '/v1/summarize': 'summarize',
+  '/v1/chapters': 'chapters',
+  '/v1/clips': 'clips',
+  '/v1/synthesize': 'synthesize',
+};
+
+// Hotspots come from the client, so only numbers are ever read out of them and
+// the prompt text is built here. Passing client strings into a prompt would be
+// an injection vector.
+function hotspotSpans(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(h => h && Number.isFinite(h.startSec) && Number.isFinite(h.endSec))
+    .slice(0, 5)
+    .map(h => [
+      Math.max(0, Math.min(MAX_VIDEO_SECONDS, Math.round(h.startSec))),
+      Math.max(0, Math.min(MAX_VIDEO_SECONDS, Math.round(h.endSec))),
+    ])
+    .filter(([a, b]) => b > a);
+}
+
+function hotspotLine(spans) {
+  if (!spans.length) return '';
+  return `\n\nViewers rewatch these moments most (seconds): ${spans.map(([a, b]) => `${a}-${b}`).join(', ')}.\nTreat them as evidence of what lands. Do not force a clip around one that has no self-contained idea.`;
+}
+
+const overlaps = (clip, spans) =>
+  spans.some(([a, b]) => Math.min(clip.endSec, b) - Math.max(clip.startSec, a) > 0);
+
+export default {
+  async fetch(request, env, ctx) {
+    const origin = request.headers.get('Origin') || '';
+
+    if (request.method === 'OPTIONS') return preflight(origin, env);
+    if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405, origin, env);
+
+    const url = new URL(request.url);
+    const kind = KIND_BY_PATH[url.pathname];
+    if (!kind) return json({ error: 'NOT_FOUND' }, 404, origin, env);
+    // Origin is a CORS control, not authentication: it stops a malicious page
+    // driving a victim's browser here, but any non-browser client sets it at
+    // will. Everything past this point assumes the caller is unauthenticated.
+    if (!allowedOrigin(origin, env)) return json({ error: 'FORBIDDEN_ORIGIN' }, 403, origin, env);
+
+    const clientIp = request.headers.get('CF-Connecting-IP');
+    // Cloudflare's edge always sets this. Its absence means we cannot attribute
+    // the request to anyone, and bucketing those together under one key would
+    // hand every such caller a shared, unbounded allowance.
+    if (!clientIp) return json({ error: 'MISSING_CLIENT_IP' }, 400, origin, env);
+
+    if (!await underEdgeLimit(env, clientIp)) {
+      return json({ error: 'RATE_LIMITED' }, 429, origin, env, { 'Retry-After': '60' });
+    }
+
+    try {
+      // Placed after the origin check, the client-IP requirement and the edge
+      // throttle — every path that spends a model call must clear all three.
+      return kind === 'synthesize'
+        ? await handleSynthesize(request, env, origin, clientIp)
+        : await handleSummarize(request, env, ctx, origin, clientIp, kind);
+    } catch (err) {
+      console.error(kind + ' failed', err && err.message);
+      return json({ error: 'UPSTREAM_FAILED' }, 502, origin, env);
+    }
+  },
+};
+
+async function handleSummarize(request, env, ctx, origin, clientIp, kind) {
+  const body = await request.json().catch(() => null);
+  if (!body) return json({ error: 'BAD_REQUEST' }, 400, origin, env);
+
+  const { videoId, installId } = body;
+
+  // The client never supplies the URL we fetch. It supplies an ID we validate,
+  // and we build the URL ourselves — otherwise this endpoint becomes a way to
+  // spend our Gemini quota on arbitrary media.
+  if (typeof videoId !== 'string' || !VIDEO_ID_RE.test(videoId)) {
+    return json({ error: 'BAD_VIDEO_ID' }, 400, origin, env);
+  }
+  if (typeof installId !== 'string' || installId.length < 16 || installId.length > 64) {
+    return json({ error: 'BAD_INSTALL_ID' }, 400, origin, env);
+  }
+
+  const videoUrl = `https://www.youtube.com/watch?v=${videoId}`;
+  const spans = kind === 'clips' ? hotspotSpans(body.hotspots) : [];
+  const extra = kind === 'clips' ? hotspotLine(spans) : '';
+  // Hotspots change the answer, so they must not collide in the cache.
+  const variant = extra ? `:h${extra.length}` : '';
+  const cacheKey = `${kind}:${CACHE_VERSION}:${MODEL}:${videoId}${variant}`;
+  const inflightKey = `inflight:${cacheKey}`;
+
+  // Cache hits cost us nothing, so they are free and never touch quota. They
+  // also do no database work, so flooding this path is not itself a bill.
+  const cached = await env.CACHE.get(cacheKey, 'json');
+  if (cached) return json({ [KINDS[kind].field]: cached, fromCache: true }, 200, origin, env);
+
+  // Single-flight. Without it, every concurrent viewer of one newly-popular
+  // video is a separate paid call for the same summary, which is the opposite
+  // of the shared-cache economics. KV is eventually consistent, so this narrows
+  // the herd rather than eliminating it; the quota reservations below are what
+  // actually bound the damage.
+  if (await env.CACHE.get(inflightKey)) {
+    const settled = await waitForCache(env, cacheKey);
+    if (settled) return json({ [KINDS[kind].field]: settled, fromCache: true }, 200, origin, env);
+    return json({ error: 'IN_PROGRESS' }, 503, origin, env, { 'Retry-After': '20' });
+  }
+  await env.CACHE.put(inflightKey, '1', { expirationTtl: INFLIGHT_TTL });
+
+  try {
+    return await reserveAndSummarize(env, ctx, origin, { videoUrl, cacheKey, installId, clientIp, kind, extra, spans });
+  } finally {
+    ctx.waitUntil(
+      env.CACHE.delete(inflightKey).catch(e => console.error('inflight release failed', e && e.message))
+    );
+  }
+}
+
+async function reserveAndSummarize(env, ctx, origin, { videoUrl, cacheKey, installId, clientIp, kind, extra, spans }) {
+  const cap = dailyCap(env);
+  if (cap === null) {
+    console.error('DAILY_CALL_CAP missing or unusable — refusing to spend');
+    return json({ error: 'CAPACITY' }, 503, origin, env);
+  }
+
+  const day = dayKey();
+  const installKey = `install:${installId}`;
+  const ipCounterKey = `ip:${await hashIp(clientIp, env)}`;
+
+  // Each counter is claimed with a single conditional statement BEFORE the paid
+  // call, and the statement's own success is the gate. Reading a count, then
+  // spending, then recording the spend let every request in a concurrent burst
+  // observe the same pre-burst value and sail past every limit at once.
+  if (!await reserveDaily(env, day, cap)) {
+    return json({ error: 'CAPACITY' }, 503, origin, env);
+  }
+
+  const installCount = await reserve(env, installKey, FREE_PER_MONTH);
+  if (installCount === null) {
+    await release([() => refundDaily(env, day)]);
+    return json({ error: 'LIMIT_REACHED', remaining: 0 }, 429, origin, env);
+  }
+
+  const ipCount = await reserve(env, ipCounterKey, IP_PER_MONTH);
+  if (ipCount === null) {
+    await release([() => refund(env, installKey), () => refundDaily(env, day)]);
+    // Deliberately not LIMIT_REACHED: this caller's own quota is untouched,
+    // they just share an egress IP with heavy neighbours. Reporting it as a
+    // spent free tier shows a first-time user on office NAT a paywall.
+    return json(
+      { error: 'RATE_LIMITED_NETWORK', remaining: Math.max(0, FREE_PER_MONTH - installCount + 1) },
+      429, origin, env, { 'Retry-After': '3600' }
+    );
+  }
+
+  let result;
+  try {
+    result = await callGemini(videoUrl, env.GEMINI_API_KEY, kind, extra, spans);
+  } catch (err) {
+    // Google bills a 200 even when its body is unusable, so only failures that
+    // happened before we were charged are refunded. Refunding a truncated or
+    // safety-blocked response would turn those videos into a free-call loop.
+    if (!err.billed) {
+      await release([
+        () => refund(env, installKey),
+        () => refund(env, ipCounterKey),
+        () => refundDaily(env, day),
+      ]);
+    }
+    throw err;
+  }
+
+  ctx.waitUntil(
+    env.CACHE.put(cacheKey, JSON.stringify(result), { expirationTtl: SUMMARY_TTL })
+      .catch(e => console.error('cache write failed', e && e.message))
+  );
+
+  return json(
+    { [KINDS[kind].field]: result, remaining: Math.max(0, FREE_PER_MONTH - installCount) },
+    200, origin, env
+  );
+}
+
+// Text-only, so no video is processed and this is far cheaper than the others.
+// It still reserves quota because it is a paid model call.
+async function handleSynthesize(request, env, origin, clientIp) {
+  const body = await request.json().catch(() => null);
+  if (!body) return json({ error: 'BAD_REQUEST' }, 400, origin, env);
+
+  const { installId, entries } = body;
+  if (typeof installId !== 'string' || installId.length < 16 || installId.length > 64) {
+    return json({ error: 'BAD_INSTALL_ID' }, 400, origin, env);
+  }
+  if (!Array.isArray(entries) || entries.length < 2 || entries.length > 12) {
+    return json({ error: 'NEED_TWO_VIDEOS' }, 400, origin, env);
+  }
+
+  const cap = dailyCap(env);
+  if (cap === null) return json({ error: 'CAPACITY' }, 503, origin, env);
+  if (!await underEdgeLimit(env, ipBucket(clientIp))) {
+    return json({ error: 'RATE_LIMITED' }, 429, origin, env, { 'Retry-After': '60' });
+  }
+
+  const day = dayKey();
+  if (!await reserveDaily(env, day, cap)) return json({ error: 'CAPACITY' }, 503, origin, env);
+
+  const installKey = `install:${installId}`;
+  const installCount = await reserve(env, installKey, FREE_PER_MONTH);
+  if (installCount === null) {
+    await release([() => refundDaily(env, day)]);
+    return json({ error: 'LIMIT_REACHED', remaining: 0 }, 429, origin, env);
+  }
+
+  // Every field is truncated and re-serialised here, so the prompt shape is
+  // ours no matter what the client sent.
+  const clip = (v, n) => String(v == null ? '' : v).slice(0, n);
+  const sources = entries.map((e, i) => {
+    const tk = Array.isArray(e?.summary?.takeaways) ? e.summary.takeaways.slice(0, 6) : [];
+    return [
+      `[${i}] ${clip(e?.title, 160)}`,
+      ...tk.map(t => `  - ${clip(t, 200)}`),
+      `  Summary: ${clip(e?.summary?.fullSummary, 1200)}`,
+    ].join('\n');
+  }).join('\n\n');
+
+  try {
+    const out = await callGeminiText(SYNTH_PROMPT(entries.length) + '\n\nSOURCES:\n' + sources, env.GEMINI_API_KEY);
+    return json({ synthesis: out, remaining: Math.max(0, FREE_PER_MONTH - installCount) }, 200, origin, env);
+  } catch (err) {
+    if (!err.billed) await release([() => refund(env, installKey), () => refundDaily(env, day)]);
+    throw err;
+  }
+}
+
+const SYNTH_PROMPT = (n) => `You are given summaries of ${n} videos someone collected while learning a topic. Build the consolidated picture across all of them.
+
+Return JSON with:
+- overview: 120-180 words describing what someone who watched all of these would now understand. Write the synthesis itself, not a description of the sources.
+- themes: 3-6 ideas recurring across MULTIPLE videos. Each needs a title (under 8 words), a detail sentence, and sources as the [index] numbers it draws on. Only include an idea at least two sources support.
+- conflicts: places where sources genuinely disagree. Give the topic, what the disagreement is, and source indexes. Empty array if they broadly agree — do not manufacture conflict.
+- gaps: 2-4 things a learner would still be missing.`;
+
+const SYNTH_SCHEMA = {
+  type: 'object',
+  properties: {
+    overview: { type: 'string' },
+    themes: { type: 'array', items: { type: 'object',
+      properties: { title: { type: 'string' }, detail: { type: 'string' }, sources: { type: 'array', items: { type: 'number' } } },
+      required: ['title', 'detail', 'sources'] } },
+    conflicts: { type: 'array', items: { type: 'object',
+      properties: { topic: { type: 'string' }, detail: { type: 'string' }, sources: { type: 'array', items: { type: 'number' } } },
+      required: ['topic', 'detail', 'sources'] } },
+    gaps: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['overview', 'themes', 'conflicts', 'gaps'],
+};
+
+async function callGeminiText(prompt, apiKey) {
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${apiKey}`,
+    { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.4, maxOutputTokens: 4096,
+          responseMimeType: 'application/json', responseSchema: SYNTH_SCHEMA },
+      }) }
+  );
+  if (!res.ok) {
+    console.error('gemini text error', res.status);
+    throw upstreamError(`GEMINI_${res.status}`, res.status === 200);
+  }
+  const data = await res.json();
+  const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!raw) throw upstreamError('EMPTY_RESPONSE', true);
+  try { return JSON.parse(raw); } catch { throw upstreamError('BAD_JSON', true); }
+}
+
+async function waitForCache(env, cacheKey) {
+  const deadline = Date.now() + WAIT_TOTAL_MS;
+  while (Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, WAIT_STEP_MS));
+    const hit = await env.CACHE.get(cacheKey, 'json');
+    if (hit) return hit;
+  }
+  return null;
+}
+
+// ── Gemini ───────────────────────────────────────────────────────────────────
+
+async function callGemini(videoUrl, apiKey, kind, extra, spans = []) {
+  const spec = KINDS[kind];
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${apiKey}`;
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{
+        parts: [
+          { text: spec.prompt + (extra || '') },
+          {
+            fileData: { mimeType: 'video/mp4', fileUri: videoUrl },
+            videoMetadata: { startOffset: '0s', endOffset: `${MAX_VIDEO_SECONDS}s` },
+          },
+        ],
+      }],
+      generationConfig: {
+        temperature: 0.3,
+        maxOutputTokens: 8192,
+        mediaResolution: 'MEDIA_RESOLUTION_LOW',
+        responseMimeType: 'application/json',
+        responseSchema: spec.schema,
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    // Never surface the upstream body — it can echo the key back.
+    console.error('gemini error', res.status, detail.slice(0, 400));
+    throw upstreamError(`GEMINI_${res.status}`, false);
+  }
+
+  // Past this point Google has charged us regardless of what comes back.
+  const data = await res.json().catch(() => null);
+  const candidate = data && data.candidates && data.candidates[0];
+  const finish = candidate && candidate.finishReason;
+
+  if (finish === 'MAX_TOKENS') throw upstreamError('TRUNCATED_RESPONSE', true);
+
+  const raw = candidate && candidate.content && candidate.content.parts
+    && candidate.content.parts[0] && candidate.content.parts[0].text;
+  if (!raw) throw upstreamError(finish ? `EMPTY_RESPONSE_${finish}` : 'EMPTY_RESPONSE', true);
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw upstreamError('BAD_JSON', true);
+  }
+  if (!spec.validate(parsed)) throw upstreamError('BAD_SHAPE', true);
+
+  if (kind === 'summarize') {
+    return {
+      takeaways: parsed.takeaways.slice(0, 5).map(String),
+      fullSummary: parsed.fullSummary,
+      videoType: typeof parsed.videoType === 'string' ? parsed.videoType : 'other',
+    };
+  }
+
+  // Timed results are clamped to the window we actually analysed, so a
+  // hallucinated timestamp cannot send the player past the end of the clip.
+  const items = spec.unwrap(parsed)
+    .filter(x => Number.isFinite(x.startSec) && Number.isFinite(x.endSec) && x.endSec > x.startSec)
+    .map(x => ({
+      ...x,
+      startSec: Math.max(0, Math.min(MAX_VIDEO_SECONDS, x.startSec)),
+      endSec: Math.max(0, Math.min(MAX_VIDEO_SECONDS, x.endSec)),
+    }));
+
+  if (kind !== 'clips') return items.slice(0, 8);
+
+  // Replay-backed clips sit on a section viewers actually rewound to, which is
+  // evidence the model cannot produce on its own — so it is marked, and it
+  // earns a lower bar than a clip the model merely liked.
+  return items
+    .map(c => ({ ...c, replayBacked: overlaps(c, spans) }))
+    .filter(c => c.replayBacked || (c.score || 0) >= CLIP_SCORE_FLOOR)
+    .sort((a, b) => (b.replayBacked === a.replayBacked ? (b.score || 0) - (a.score || 0) : (b.replayBacked ? 1 : -1)))
+    .slice(0, 5);
+}
+
+function upstreamError(message, billed) {
+  const err = new Error(message);
+  err.billed = billed;
+  return err;
+}
+
+// ── Counters (D1) ────────────────────────────────────────────────────────────
+
+function monthKey() {
+  const d = new Date();
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function dayKey() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function dailyCap(env) {
+  const cap = Number(env.DAILY_CALL_CAP);
+  // Fail closed. A missing or malformed value used to read as "no cap at all",
+  // so one bad deploy silently removed the only global bound on spend.
+  return Number.isFinite(cap) && cap > 0 ? Math.floor(cap) : null;
+}
+
+// Returns the caller's new count, or null when the limit was already reached.
+// The conditional upsert makes claiming the slot and checking the limit one
+// indivisible step, so concurrent callers cannot all win the same slot.
+async function reserve(env, prefix, limit) {
+  const row = await env.DB.prepare(
+    `INSERT INTO usage (key, count, updated_at) VALUES (?1, 1, ?2)
+     ON CONFLICT(key) DO UPDATE SET count = count + 1, updated_at = ?2
+     WHERE usage.count < ?3
+     RETURNING count`
+  ).bind(`${prefix}:${monthKey()}`, Date.now(), limit).first();
+  return row ? row.count : null;
+}
+
+async function refund(env, prefix) {
+  await env.DB.prepare('UPDATE usage SET count = count - 1, updated_at = ? WHERE key = ? AND count > 0')
+    .bind(Date.now(), `${prefix}:${monthKey()}`).run();
+}
+
+async function reserveDaily(env, day, cap) {
+  const row = await env.DB.prepare(
+    `INSERT INTO daily_spend (day, calls) VALUES (?1, 1)
+     ON CONFLICT(day) DO UPDATE SET calls = calls + 1
+     WHERE daily_spend.calls < ?2
+     RETURNING calls`
+  ).bind(day, cap).first();
+  return Boolean(row);
+}
+
+async function refundDaily(env, day) {
+  await env.DB.prepare('UPDATE daily_spend SET calls = calls - 1 WHERE day = ? AND calls > 0')
+    .bind(day).run();
+}
+
+// A refund that throws must not mask the original failure, and a failed refund
+// only ever over-counts — which costs a user a call, not the owner a bill.
+async function release(fns) {
+  const results = await Promise.allSettled(fns.map(fn => fn()));
+  for (const r of results) {
+    if (r.status === 'rejected') console.error('refund failed', r.reason && r.reason.message);
+  }
+}
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
+async function underEdgeLimit(env, ip) {
+  if (!env.RATE_LIMITER) {
+    console.error('RATE_LIMITER binding missing — edge throttle disabled');
+    return true;
+  }
+  const { success } = await env.RATE_LIMITER.limit({ key: ip });
+  return success;
+}
+
+function allowlist(env) {
+  return String(env.ALLOWED_EXTENSION_IDS || '')
+    .split(',').map(s => s.trim()).filter(Boolean)
+    .map(id => `chrome-extension://${id}`);
+}
+
+function allowedOrigin(origin, env) {
+  return allowlist(env).includes(origin);
+}
+
+// Raw IPs are never stored — only a salted hash, and only as a rate-limit key.
+async function hashIp(ip, env) {
+  const data = new TextEncoder().encode(`${env.IP_SALT || 'salt'}:${ipBucket(ip)}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return [...new Uint8Array(digest)].slice(0, 12).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+// ISPs delegate a whole /64 to a single customer, so keying on the full IPv6
+// address let one household mint unlimited fresh quota buckets for free.
+function ipBucket(ip) {
+  if (!ip.includes(':')) return ip;
+  const bare = ip.split('%')[0];
+  const [head, tail] = bare.split('::');
+  const h = head ? head.split(':') : [];
+  const t = tail === undefined ? null : (tail ? tail.split(':') : []);
+  const groups = t === null ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t];
+  if (groups.length < 4) return bare;
+  return groups.slice(0, 4).map(g => (parseInt(g, 16) || 0).toString(16)).join(':');
+}
+
+function corsHeaders(origin, env) {
+  if (!allowedOrigin(origin, env)) return {};
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'content-type',
+    'Access-Control-Max-Age': '86400',
+    'Vary': 'Origin',
+  };
+}
+
+function preflight(origin, env) {
+  if (!allowedOrigin(origin, env)) return new Response(null, { status: 403 });
+  return new Response(null, { status: 204, headers: corsHeaders(origin, env) });
+}
+
+function json(payload, status, origin, env, extra) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { 'content-type': 'application/json', ...corsHeaders(origin, env), ...(extra || {}) },
+  });
+}

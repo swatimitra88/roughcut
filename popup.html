@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Roughcut</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div id="app" data-view="library">
+
+    <!-- ══ HEADER ══════════════════════════════════════════════════════════ -->
+    <header id="header">
+      <button id="nav-back" class="icon-btn" type="button" aria-label="Back to library">
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.75 3.5 5.25 8l4.5 4.5"/></svg>
+      </button>
+
+      <div id="brand">
+        <svg id="led" width="17" height="17" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <rect class="mk-body" x="4" y="13.5" width="24" height="14" rx="2.6"/>
+          <path class="mk-play" d="M13.6 17.4v6.2l5.4-3.1z"/>
+          <g transform="rotate(-13 4.6 12.6)">
+            <rect class="mk-bar" x="4" y="5.6" width="24" height="6.6" rx="1.8"/>
+            <path class="mk-stripe" d="M8.4 5.6h3.1l-2.3 6.6H6.1zM15.2 5.6h3.1L16 12.2h-3.1zM22 5.6h3.1l-2.3 6.6h-3.1z"/>
+          </g>
+        </svg>
+        <span id="wordmark">Roughcut</span>
+        <span id="view-name" aria-hidden="true"></span>
+      </div>
+
+      <div id="header-right">
+        <span id="pro-badge" hidden>Pro</span>
+        <button id="nav-settings" class="icon-btn" type="button" aria-label="Settings">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="2.15"/><path d="M12.9 9.85a1.1 1.1 0 0 0 .22 1.21l.04.04a1.33 1.33 0 1 1-1.88 1.88l-.04-.04a1.1 1.1 0 0 0-1.21-.22 1.1 1.1 0 0 0-.67 1v.11a1.33 1.33 0 1 1-2.66 0v-.06a1.1 1.1 0 0 0-.72-1 1.1 1.1 0 0 0-1.21.22l-.04.04A1.33 1.33 0 1 1 2.85 11.1l.04-.04a1.1 1.1 0 0 0 .22-1.21 1.1 1.1 0 0 0-1-.67h-.11a1.33 1.33 0 1 1 0-2.66h.06a1.1 1.1 0 0 0 1-.72 1.1 1.1 0 0 0-.22-1.21l-.04-.04A1.33 1.33 0 1 1 4.68 2.85l.04.04a1.1 1.1 0 0 0 1.21.22h.05a1.1 1.1 0 0 0 .67-1v-.11a1.33 1.33 0 1 1 2.66 0v.06a1.1 1.1 0 0 0 .67 1 1.1 1.1 0 0 0 1.21-.22l.04-.04a1.33 1.33 0 1 1 1.88 1.88l-.04.04a1.1 1.1 0 0 0-.22 1.21v.05a1.1 1.1 0 0 0 1 .67h.11a1.33 1.33 0 1 1 0 2.66h-.06a1.1 1.1 0 0 0-1 .67Z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- ══ STACK ═══════════════════════════════════════════════════════════ -->
+    <main id="stack">
+
+      <!-- ── LIBRARY ────────────────────────────────────────────────────── -->
+      <section id="view-library" class="view" aria-label="Library">
+        <div id="library-head">
+          <div id="lib-tabs" role="tablist">
+            <button id="tab-library" class="lib-tab is-active" type="button" role="tab" aria-selected="true" data-tab="library">
+              Library<span class="count mono" id="library-count"></span>
+            </button>
+            <button id="tab-queue" class="lib-tab" type="button" role="tab" aria-selected="false" data-tab="queue">
+              Saved<span class="count mono" id="queue-count"></span>
+            </button>
+          </div>
+        </div>
+
+        <div id="collection-bar" hidden></div>
+        
+
+        <div id="search-row" hidden>
+          <svg class="search-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7.1" cy="7.1" r="4.1"/><path d="M10.2 10.2 13 13"/></svg>
+          <input id="search" class="search-input" type="text" placeholder="Search titles and channels" autocomplete="off" spellcheck="false" aria-label="Search library">
+        </div>
+
+        <ul id="library-list" class="ledger"></ul>
+        <ul id="queue-list" class="ledger" hidden></ul>
+
+        <div id="queue-empty" class="empty" hidden>
+          <div class="empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5h8a.5.5 0 0 1 .5.5v10.2L8 10.8l-4.5 2.4V3a.5.5 0 0 1 .5-.5z"/></svg>
+          </div>
+          <h2 class="state-title">Nothing saved yet</h2>
+          <p class="state-body">Press Save for later on any YouTube video and it lands here without spending a summary. Build the list first, summarize when you are ready.</p>
+        </div>
+
+        <div id="library-empty" class="empty" hidden>
+          <div class="empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h11v9h-11z"/><path d="M5 6.5h6M5 9h4"/></svg>
+          </div>
+          <h2 class="state-title">No summaries yet</h2>
+          <p class="state-body">Summaries you generate on a YouTube watch page are saved here automatically. Nothing has been saved to this browser profile yet.</p>
+          <ol class="steps">
+            <li><span class="step-n mono">01</span><span>Open any YouTube watch page</span></li>
+            <li><span class="step-n mono">02</span><span>Open the summary panel on the right</span></li>
+            <li><span class="step-n mono">03</span><span>Press Generate summary</span></li>
+          </ol>
+        </div>
+
+        <div id="select-bar" hidden>
+          <span id="select-count" class="mono"></span>
+          <div id="select-actions">
+            <button id="act-summarize" class="sel-act" type="button">Summarize each</button>
+            <button id="act-combine" class="sel-act is-primary" type="button">Combine into one</button>
+          </div>
+          <button id="act-collect" class="sel-collect" type="button">Add to collection</button>
+          <div id="collect-picker" hidden></div>
+          <p id="select-note" class="select-note"></p>
+        </div>
+
+        <div id="library-none" class="empty" hidden>
+          <h2 class="state-title">No matches</h2>
+          <p class="state-body">Nothing in the library matches that search. Clear the field to see everything again.</p>
+        </div>
+      </section>
+
+      <!-- ── DETAIL ─────────────────────────────────────────────────────── -->
+      <section id="view-detail" class="view view-overlay" aria-label="Summary detail">
+        <div id="detail-head">
+          <div id="detail-thumb-wrap"><img id="detail-thumb" alt=""></div>
+          <div id="detail-headtext">
+            <h2 id="detail-title"></h2>
+            <p id="detail-meta">
+              <span id="detail-channel"></span><span class="sep" aria-hidden="true"></span><span id="detail-time" class="mono"></span>
+            </p>
+            <div id="detail-chips"></div>
+          </div>
+        </div>
+
+        <div id="detail-collections">
+          <div id="detail-coll-chips"></div>
+        </div>
+
+        <nav id="detail-tabs" role="tablist">
+          <button class="d-tab is-active" type="button" data-dtab="summary">Summary</button>
+          <button class="d-tab" type="button" data-dtab="chapters">Chapters</button>
+          <button class="d-tab" type="button" data-dtab="clips">Clips</button>
+        </nav>
+
+        <div id="detail-body">
+          <div class="d-panel" data-dpanel="summary">
+            <div class="block">
+              <p class="label"><span class="tick" aria-hidden="true"></span>Key takeaways<span class="label-rule" aria-hidden="true"></span><span class="count mono" id="detail-count"></span></p>
+              <ol id="detail-takeaways" class="rail-list"></ol>
+            </div>
+            <div class="block">
+              <p class="label"><span class="tick" aria-hidden="true"></span>Summary<span class="label-rule" aria-hidden="true"></span></p>
+              <p id="detail-full"></p>
+            </div>
+            <p id="detail-no-summary" class="d-empty" hidden>No summary generated for this video.</p>
+          </div>
+
+          <div class="d-panel" data-dpanel="chapters" hidden>
+            <ol id="detail-chapters"></ol>
+            <p id="detail-no-chapters" class="d-empty" hidden>No chapters yet. Open the video and use the Chapters tab.</p>
+          </div>
+
+          <div class="d-panel" data-dpanel="clips" hidden>
+            <ol id="detail-clips"></ol>
+            <p id="detail-no-clips" class="d-empty" hidden>No clips yet. Open the video and use the Clips tab.</p>
+          </div>
+        </div>
+
+        <div id="detail-actions">
+          <button id="detail-copy" class="ghost" type="button">Copy</button>
+          <button id="detail-txt" class="ghost mono" type="button">.txt</button>
+          <button id="detail-md" class="ghost mono" type="button">.md</button>
+          <button id="detail-open" class="ghost is-open-action" type="button">
+            <span>Watch</span>
+            <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.6 10.4 10.4 5.6"/><path d="M6.4 5.6h4v4"/></svg>
+          </button>
+        </div>
+      </section>
+
+      <!-- ── SYNTHESIS ──────────────────────────────────────────────────── -->
+      <section id="view-synthesis" class="view view-overlay" aria-label="Collection synthesis">
+        <div id="synth-loading" class="empty" hidden>
+          <h2 class="state-title">Reading across your collection</h2>
+          <p class="state-body">Comparing the summaries to find what recurs, where sources disagree, and what is missing.</p>
+        </div>
+        <div id="synth-error" class="empty" hidden>
+          <h2 class="state-title">Could not synthesize</h2>
+          <p class="state-body" id="synth-error-msg"></p>
+        </div>
+        <div id="synth-body" hidden>
+          <div class="block">
+            <p class="label"><span class="tick" aria-hidden="true"></span>The picture<span class="label-rule" aria-hidden="true"></span></p>
+            <p id="synth-overview"></p>
+          </div>
+          <div class="block" id="synth-themes-block">
+            <p class="label"><span class="tick" aria-hidden="true"></span>Recurring themes<span class="label-rule" aria-hidden="true"></span><span class="count mono" id="synth-theme-count"></span></p>
+            <ol id="synth-themes" class="rail-list"></ol>
+          </div>
+          <div class="block" id="synth-conflicts-block">
+            <p class="label"><span class="tick" aria-hidden="true"></span>Where sources disagree<span class="label-rule" aria-hidden="true"></span></p>
+            <ul id="synth-conflicts"></ul>
+          </div>
+          <div class="block" id="synth-gaps-block">
+            <p class="label"><span class="tick" aria-hidden="true"></span>Still missing<span class="label-rule" aria-hidden="true"></span></p>
+            <ul id="synth-gaps"></ul>
+          </div>
+          <div id="synth-actions">
+            <button id="synth-copy" class="ghost" type="button">Copy</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── SETTINGS ───────────────────────────────────────────────────── -->
+      <section id="view-settings" class="view view-overlay" aria-label="Settings">
+
+        <div class="group">
+          <p class="label"><span class="tick" aria-hidden="true"></span>Plan<span class="label-rule" aria-hidden="true"></span></p>
+          <div id="plan-row">
+            <div id="plan-text">
+              <p id="plan-name">Free</p>
+              <p id="plan-sub" class="mono"></p>
+            </div>
+            <button id="plan-upgrade" class="sel-act is-primary" type="button">Upgrade — $4/mo</button>
+          </div>
+          <div class="meter"><div id="plan-meter" class="meter-fill"></div></div>
+        </div>
+
+        <div class="group">
+          <p class="label"><span class="tick" aria-hidden="true"></span>About<span class="label-rule" aria-hidden="true"></span></p>
+          <p class="about-body">Roughcut summarizes YouTube videos, finds chapters, and surfaces clip-worthy moments. No account, no API key, nothing to configure.</p>
+        </div>
+
+      </section>
+    </main>
+
+    <!-- ══ FOOTER ══════════════════════════════════════════════════════════ -->
+    <footer id="footer">
+      <div id="footer-free">
+        <button id="upgrade-btn" class="primary" type="button">
+          <span>Upgrade to Pro</span>
+          <span class="pricecap mono">$4/mo</span>
+        </button>
+      </div>
+      <div id="footer-pro" hidden>
+        <span class="footer-pro-text">Pro · thanks</span>
+        <button id="manage-btn" class="linkish mono" type="button">Manage</button>
+      </div>
+    </footer>
+
+  </div>
+  <script src="dist/popup.js" type="module"></script>
+</body>
+</html>

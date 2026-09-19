@@ -1,0 +1,32 @@
+name = "roughcut-api"
+main = "src/index.js"
+compatibility_date = "2026-09-01"
+workers_dev = true
+
+[vars]
+# Comma-separated extension IDs permitted to call this Worker.
+ALLOWED_EXTENSION_IDS = "<dev-extension-id>"
+# Circuit breaker: refuse new Gemini calls past this many in a UTC day.
+DAILY_CALL_CAP = "2000"
+
+# Secrets (never in this file):
+#   wrangler secret put GEMINI_API_KEY
+#   wrangler secret put IP_SALT
+
+# Edge throttle. The Origin allowlist above is a CORS control, not
+# authentication, so this is the only thing that bounds an unauthenticated
+# flood before it reaches D1 or the Gemini key.
+[[unsafe.bindings]]
+name = "RATE_LIMITER"
+type = "ratelimit"
+namespace_id = "1001"
+simple = { limit = 30, period = 60 }
+
+[[kv_namespaces]]
+binding = "CACHE"
+id = "<kv-namespace-id>"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "roughcut"
+database_id = "<d1-database-id>"
