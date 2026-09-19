@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Roughcut — AI Video Summaries",
+  "name": "Roughkut — AI Video Summaries",
   "version": "1.0.0",
-  "description": "Summarize, chapter, and clip any YouTube video using Gemini, Claude, or ChatGPT with your own key.",
+  "description": "Summarize any YouTube video, split it into chapters, and find the moments worth cutting into shorts. No account, no setup.",
   "permissions": [
     "storage",
     "activeTab",

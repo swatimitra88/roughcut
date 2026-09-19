@@ -39,7 +39,7 @@ async function getUsageStatus() {
 }
 
 async function openUpgradePage() {
-  await chrome.tabs.create({ url: 'https://extensionpay.com/extension/roughcut' });
+  await chrome.tabs.create({ url: 'https://extensionpay.com/extension/roughkut' });
   return { ok: true };
 }
 

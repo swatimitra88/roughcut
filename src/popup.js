@@ -1,4 +1,4 @@
-/* Roughcut — toolbar popup.
+/* Roughkut — toolbar popup.
    Every value originating from a YouTube page (title, channel, thumbnail, watch
    URL, summary text) is untrusted: it is written with textContent only, never
    innerHTML, and every URL is re-validated against an allowlist before use. */
