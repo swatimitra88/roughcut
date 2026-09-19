@@ -41,7 +41,7 @@ function injectSidebar() {
             <path class="mk-stripe" d="M8.4 5.6h3.1l-2.3 6.6H6.1zM15.2 5.6h3.1L16 12.2h-3.1zM22 5.6h3.1l-2.3 6.6h-3.1z"/>
           </g>
         </svg>
-        <span id="yt-sum-title">Roughkut</span>
+        <span id="yt-sum-title">Roughcut</span>
       </div>
       <div id="yt-sum-header-right">
         <button id="yt-sum-close" aria-label="Close">

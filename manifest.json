@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Roughkut — AI Video Summaries",
+  "name": "Roughcut — AI Video Summaries",
   "version": "1.0.0",
   "description": "Summarize any YouTube video, split it into chapters, and find the moments worth cutting into shorts. No account, no setup.",
   "permissions": [
