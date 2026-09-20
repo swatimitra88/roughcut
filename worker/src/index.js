@@ -137,9 +137,23 @@ export default {
     const origin = request.headers.get('Origin') || '';
 
     if (request.method === 'OPTIONS') return preflight(origin, env);
-    if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405, origin, env);
 
     const url = new URL(request.url);
+
+    if (url.pathname === '/admin' || url.pathname === '/admin/stats') {
+      if (request.method !== 'GET') return new Response('Method not allowed', { status: 405 });
+      const token = env.ADMIN_TOKEN;
+      // No secret configured means no admin surface at all, rather than an open one.
+      if (!token || url.searchParams.get('k') !== token) {
+        return new Response('Not found', { status: 404 });
+      }
+      return url.pathname === '/admin'
+        ? new Response(DASHBOARD_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
+        : await statsJson(env);
+    }
+
+    if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405, origin, env);
+
     const kind = KIND_BY_PATH[url.pathname];
     if (!kind) return json({ error: 'NOT_FOUND' }, 404, origin, env);
     // Origin is a CORS control, not authentication: it stops a malicious page
@@ -165,7 +179,7 @@ export default {
         : await handleSummarize(request, env, ctx, origin, clientIp, kind);
     } catch (err) {
       console.error(kind + ' failed', err && err.message);
-      return json({ error: 'UPSTREAM_FAILED' }, 502, origin, env);
+      return upstreamResponse(err, origin, env);
     }
   },
 };
@@ -197,7 +211,10 @@ async function handleSummarize(request, env, ctx, origin, clientIp, kind) {
   // Cache hits cost us nothing, so they are free and never touch quota. They
   // also do no database work, so flooding this path is not itself a bill.
   const cached = await env.CACHE.get(cacheKey, 'json');
-  if (cached) return json({ [KINDS[kind].field]: cached, fromCache: true }, 200, origin, env);
+  if (cached) {
+    ctx.waitUntil(bumpHit(env).catch(e => console.error('hit counter failed', e && e.message)));
+    return json({ [KINDS[kind].field]: cached, fromCache: true }, 200, origin, env);
+  }
 
   // Single-flight. Without it, every concurrent viewer of one newly-popular
   // video is a separate paid call for the same summary, which is the opposite
@@ -487,6 +504,50 @@ function upstreamError(message, billed) {
   return err;
 }
 
+// Codes safe to name to the caller. Everything else collapses to UPSTREAM_FAILED
+// so no detail about the provider or the key can leak through an error body.
+const CLIENT_SAFE_ERRORS = new Set(['TRUNCATED_RESPONSE', 'BAD_SHAPE', 'BAD_JSON', 'EMPTY_RESPONSE']);
+
+function upstreamResponse(err, origin, env) {
+  const code = err && err.message;
+  const safe = CLIENT_SAFE_ERRORS.has(code) ? code : 'UPSTREAM_FAILED';
+  return json({ error: safe }, 502, origin, env);
+}
+
+// ── Admin ────────────────────────────────────────────────────────────────────
+
+// Rough per-call figure for video analysis; text synthesis is far cheaper, so
+// this reads as an upper bound rather than a bill.
+const EST_COST_PER_CALL = 0.006;
+
+async function statsJson(env) {
+  const [daily, installs, totals] = await Promise.all([
+    env.DB.prepare('SELECT day, calls, hits FROM daily_spend ORDER BY day DESC LIMIT 30').all(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM usage WHERE key LIKE 'install:%' AND key LIKE '%' || ?1").bind(monthKey()).first(),
+    env.DB.prepare('SELECT SUM(calls) AS calls, SUM(hits) AS hits FROM daily_spend').first(),
+  ]);
+
+  const rows = (daily.results || []).map(r => ({ day: r.day, calls: r.calls || 0, hits: r.hits || 0 }));
+  const today = rows.find(r => r.day === dayKey()) || { calls: 0, hits: 0 };
+  const cap = dailyCap(env);
+
+  return new Response(JSON.stringify({
+    today: { ...today, cap, costEstimate: +(today.calls * EST_COST_PER_CALL).toFixed(2) },
+    month: {
+      installs: installs ? installs.n : 0,
+      key: monthKey(),
+    },
+    allTime: {
+      calls: (totals && totals.calls) || 0,
+      hits: (totals && totals.hits) || 0,
+      costEstimate: +(((totals && totals.calls) || 0) * EST_COST_PER_CALL).toFixed(2),
+    },
+    daily: rows,
+    freePerMonth: FREE_PER_MONTH,
+    estCostPerCall: EST_COST_PER_CALL,
+  }), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+}
+
 // ── Counters (D1) ────────────────────────────────────────────────────────────
 
 function monthKey() {
@@ -531,6 +592,13 @@ async function reserveDaily(env, day, cap) {
      RETURNING calls`
   ).bind(day, cap).first();
   return Boolean(row);
+}
+
+async function bumpHit(env) {
+  await env.DB.prepare(
+    `INSERT INTO daily_spend (day, calls, hits) VALUES (?1, 0, 1)
+     ON CONFLICT(day) DO UPDATE SET hits = hits + 1`
+  ).bind(dayKey()).run();
 }
 
 async function refundDaily(env, day) {
@@ -610,3 +678,95 @@ function json(payload, status, origin, env, extra) {
     headers: { 'content-type': 'application/json', ...corsHeaders(origin, env), ...(extra || {}) },
   });
 }
+
+// ── Dashboard ────────────────────────────────────────────────────────────────
+// Served from the Worker rather than a static host because it has to reach D1,
+// and because gating it on the same secret keeps spend data off the open web.
+const DASHBOARD_HTML = `<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Roughcut — consumption</title>
+<style>
+:root{--bg:#0A0E0C;--surf:#121815;--line:#26332D;--hair:#1B2521;
+--tx:#E6EEE9;--mut:#9AAAA2;--dim:#6C7C74;--em:#10B981;--em2:#6EE7B7;--gold:#D9B75C;--red:#E8615C;
+--mono:ui-monospace,SFMono-Regular,Menlo,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);
+font:400 14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+.wrap{max-width:860px;margin:0 auto;padding:36px 24px 80px}
+h1{font-size:20px;font-weight:650;margin:0 0 4px;letter-spacing:-.01em}
+.sub{color:var(--dim);font-family:var(--mono);font-size:11px;margin:0 0 28px}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:28px}
+.card{background:var(--surf);border:1px solid var(--line);border-radius:10px;padding:14px 15px}
+.k{font-family:var(--mono);font-size:9.5px;letter-spacing:.11em;text-transform:uppercase;color:var(--dim);margin-bottom:7px}
+.v{font-size:23px;font-weight:650;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.v.em{color:var(--em2)} .v.gold{color:var(--gold)} .v.red{color:var(--red)}
+.n{font-size:11px;color:var(--dim);margin-top:3px;font-family:var(--mono)}
+h2{font-size:11px;font-family:var(--mono);letter-spacing:.11em;text-transform:uppercase;
+color:var(--dim);margin:0 0 12px;display:flex;align-items:center;gap:10px}
+h2::after{content:"";flex:1;height:1px;background:var(--hair)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:right;font-family:var(--mono);font-size:9.5px;letter-spacing:.1em;text-transform:uppercase;
+color:var(--dim);padding:0 0 8px;border-bottom:1px solid var(--line)}
+th:first-child,td:first-child{text-align:left}
+td{padding:9px 0;border-bottom:1px solid var(--hair);text-align:right;
+font-variant-numeric:tabular-nums;color:var(--mut)}
+td:first-child{font-family:var(--mono);font-size:12px;color:var(--tx)}
+tr:last-child td{border-bottom:none}
+.bar{height:4px;border-radius:99px;background:#070A09;overflow:hidden;margin-top:8px}
+.fill{height:100%;background:var(--em);border-radius:99px}
+.fill.warn{background:var(--gold)} .fill.over{background:var(--red)}
+.foot{margin-top:28px;padding-top:16px;border-top:1px solid var(--hair);
+font-size:12px;color:var(--dim);line-height:1.7}
+.err{color:var(--red);font-family:var(--mono);font-size:12px}
+@media(max-width:640px){.grid{grid-template-columns:1fr 1fr}}
+</style></head><body><div class="wrap">
+<h1>Consumption</h1>
+<p class="sub" id="stamp">loading…</p>
+<div class="grid" id="cards"></div>
+<h2>Last 30 days</h2>
+<table><thead><tr><th>Day</th><th>Paid calls</th><th>Cache hits</th><th>Hit rate</th><th>Est. cost</th></tr></thead>
+<tbody id="rows"></tbody></table>
+<p class="foot" id="foot"></p>
+</div><script>
+const q = new URLSearchParams(location.search).get('k');
+const pct = (h, c) => (h + c) === 0 ? 0 : Math.round(h / (h + c) * 100);
+const money = n => '$' + n.toFixed(2);
+
+fetch('/admin/stats?k=' + encodeURIComponent(q))
+  .then(r => r.ok ? r.json() : Promise.reject(r.status))
+  .then(d => {
+    const capPct = d.today.cap ? Math.round(d.today.calls / d.today.cap * 100) : 0;
+    const capClass = capPct >= 90 ? 'over' : capPct >= 60 ? 'warn' : '';
+    document.getElementById('stamp').textContent =
+      'month ' + d.month.key + ' · refreshed ' + new Date().toISOString().slice(11, 16) + ' UTC';
+
+    document.getElementById('cards').innerHTML = [
+      ['Paid calls today', d.today.calls, capClass === 'over' ? 'red' : '',
+        d.today.cap ? d.today.calls + ' of ' + d.today.cap + ' cap' : 'no cap set',
+        d.today.cap ? '<div class="bar"><div class="fill ' + capClass + '" style="width:' + Math.min(100, capPct) + '%"></div></div>' : ''],
+      ['Est. cost today', money(d.today.costEstimate), 'gold', 'at $' + d.estCostPerCall + '/call', ''],
+      ['Cache hit rate', pct(d.allTime.hits, d.allTime.calls) + '%', 'em',
+        d.allTime.hits.toLocaleString() + ' hits all time', ''],
+      ['Installs this month', d.month.installs, '', d.freePerMonth + ' free each', ''],
+    ].map(([k, v, cls, note, extra]) =>
+      '<div class="card"><div class="k">' + k + '</div><div class="v ' + cls + '">' + v + '</div>' +
+      '<div class="n">' + note + '</div>' + extra + '</div>').join('');
+
+    document.getElementById('rows').innerHTML = d.daily.length
+      ? d.daily.map(r =>
+          '<tr><td>' + r.day + '</td><td>' + r.calls + '</td><td>' + r.hits + '</td><td>' +
+          pct(r.hits, r.calls) + '%</td><td>' + money(r.calls * d.estCostPerCall) + '</td></tr>').join('')
+      : '<tr><td colspan="5" style="color:var(--dim)">No activity recorded yet.</td></tr>';
+
+    document.getElementById('foot').textContent =
+      'All time: ' + d.allTime.calls.toLocaleString() + ' paid calls, ' +
+      d.allTime.hits.toLocaleString() + ' served from cache, roughly ' +
+      money(d.allTime.costEstimate) + ' spent. Cost is an upper-bound estimate — ' +
+      'text-only synthesis costs far less than video analysis.';
+  })
+  .catch(e => {
+    document.getElementById('stamp').className = 'err';
+    document.getElementById('stamp').textContent =
+      e === 404 ? 'Not found — check the k= token in the URL.' : 'Could not load stats (' + e + ').';
+  });
+</script></body></html>`;

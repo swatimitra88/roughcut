@@ -396,6 +396,9 @@ function setBusy(kind, value) {
 const ERROR_TEXT = {
   LIMIT_REACHED: "You've used all 5 free summaries this month.",
   UPSTREAM_FAILED: 'The AI service did not respond. Try again in a moment.',
+  TRUNCATED_RESPONSE: 'The answer was cut off before it finished. This usually means the video is unusually long or dense — try again, or use Chapters instead.',
+  BAD_SHAPE: 'The AI returned something unreadable. Try again.',
+  BAD_JSON: 'The AI returned something unreadable. Try again.',
   IN_PROGRESS: 'Someone else is summarizing this video right now. Try again shortly.',
   CAPACITY: 'Service is at capacity right now. Try again shortly.',
   INVALID_RESPONSE_SHAPE: 'The AI returned something unreadable. Try again.',
