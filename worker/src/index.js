@@ -374,8 +374,15 @@ async function callGeminiText(prompt, apiKey) {
     throw upstreamError(`GEMINI_${res.status}`, res.status === 200);
   }
   const data = await res.json();
-  const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!raw) throw upstreamError('EMPTY_RESPONSE', true);
+  const candidate = data && data.candidates && data.candidates[0];
+  const finish = candidate && candidate.finishReason;
+
+  // Without this the truncated JSON falls through to JSON.parse and surfaces as
+  // a parse error, which hides the real cause: the answer was cut off mid-write.
+  if (finish === 'MAX_TOKENS') throw upstreamError('TRUNCATED_RESPONSE', true);
+
+  const raw = candidate?.content?.parts?.[0]?.text;
+  if (!raw) throw upstreamError(finish ? `EMPTY_RESPONSE_${finish}` : 'EMPTY_RESPONSE', true);
   try { return JSON.parse(raw); } catch { throw upstreamError('BAD_JSON', true); }
 }
 
