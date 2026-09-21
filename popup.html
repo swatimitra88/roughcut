@@ -41,14 +41,15 @@
       <!-- ── LIBRARY ────────────────────────────────────────────────────── -->
       <section id="view-library" class="view" aria-label="Library">
         <div id="library-head">
-          <div id="lib-tabs" role="tablist">
-            <button id="tab-library" class="lib-tab is-active" type="button" role="tab" aria-selected="true" data-tab="library">
-              Library<span class="count mono" id="library-count"></span>
-            </button>
-            <button id="tab-queue" class="lib-tab" type="button" role="tab" aria-selected="false" data-tab="queue">
-              Saved<span class="count mono" id="queue-count"></span>
-            </button>
-          </div>
+          <p class="label">
+            <span class="tick" aria-hidden="true"></span>Library<span class="label-rule" aria-hidden="true"></span><span class="count mono" id="library-count"></span>
+          </p>
+        </div>
+
+        <div id="state-bar">
+          <button class="state-chip is-active" type="button" data-state="all">All</button>
+          <button class="state-chip" type="button" data-state="pending">Not summarized<span class="count mono" id="pending-count"></span></button>
+          <button class="state-chip" type="button" data-state="done">Summarized</button>
         </div>
 
         <div id="collection-bar" hidden></div>
@@ -60,22 +61,13 @@
         </div>
 
         <ul id="library-list" class="ledger"></ul>
-        <ul id="queue-list" class="ledger" hidden></ul>
-
-        <div id="queue-empty" class="empty" hidden>
-          <div class="empty-icon" aria-hidden="true">
-            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5h8a.5.5 0 0 1 .5.5v10.2L8 10.8l-4.5 2.4V3a.5.5 0 0 1 .5-.5z"/></svg>
-          </div>
-          <h2 class="state-title">Nothing saved yet</h2>
-          <p class="state-body">Press Save for later on any YouTube video and it lands here without spending a summary. Build the list first, summarize when you are ready.</p>
-        </div>
 
         <div id="library-empty" class="empty" hidden>
           <div class="empty-icon" aria-hidden="true">
             <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h11v9h-11z"/><path d="M5 6.5h6M5 9h4"/></svg>
           </div>
           <h2 class="state-title">No summaries yet</h2>
-          <p class="state-body">Summaries you generate on a YouTube watch page are saved here automatically. Nothing has been saved to this browser profile yet.</p>
+          <p class="state-body">Anything you summarize or save from a YouTube watch page lands here. Nothing has been saved to this browser profile yet.</p>
           <ol class="steps">
             <li><span class="step-n mono">01</span><span>Open any YouTube watch page</span></li>
             <li><span class="step-n mono">02</span><span>Open the summary panel on the right</span></li>

@@ -1098,3 +1098,33 @@ ol, ul { list-style: none; }
   color: var(--yts-gold-300);
   white-space: nowrap;
 }
+
+/* ═══ STATE FILTER ═════════════════════════════════════════════════════════ */
+#state-bar { display: flex; gap: 5px; padding: 10px 12px 0; }
+
+.state-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 23px; padding: 0 10px;
+  border: 1px solid var(--yts-border);
+  border-radius: 99px;
+  background: var(--yts-surface-1);
+  font-size: 11px; font-weight: 500;
+  color: var(--yts-text-muted);
+  white-space: nowrap;
+  transition: border-color var(--yts-dur-1) var(--yts-ease),
+              color var(--yts-dur-1) var(--yts-ease),
+              background var(--yts-dur-1) var(--yts-ease);
+}
+.state-chip:hover { border-color: var(--yts-border-strong); color: var(--yts-text); }
+.state-chip.is-active {
+  background: var(--yts-em-tint);
+  border-color: var(--yts-em-edge);
+  color: var(--yts-em-200);
+}
+.state-chip .count { font-size: 10px; color: var(--yts-text-faint); }
+.state-chip .count:empty { display: none; }
+.state-chip.is-active .count { color: var(--yts-em-300); }
+
+/* Row meta reads as words now, so it is no longer monospaced. */
+.row-pts { font-size: 11px; color: var(--yts-text-faint); margin-top: 2px; }
+.row.is-queued .row-pts { color: var(--yts-text-dim); font-style: normal; }

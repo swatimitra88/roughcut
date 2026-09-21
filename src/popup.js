@@ -18,7 +18,7 @@ const $ = (id) => document.getElementById(id);
 let entries = [];
 let queued = [];
 let collections = [];
-let activeTab = 'library';
+let activeState = 'all';
 let activeCollection = null;
 let currentEntry = null;
 let synthesis = null;
@@ -109,45 +109,46 @@ function matches(e, q) {
   return `${e.title || ''} ${e.channel || ''}`.toLowerCase().includes(q);
 }
 
+// One list. A queued video and a summarized one differ only by what they hold,
+// so they sort together by recency and the state chips filter rather than split.
+function allItems() {
+  const summarizedIds = new Set(entries.map(e => e.videoId));
+  return [
+    ...entries.map(e => ({ ...e, summarized: true, when: e.savedAt })),
+    ...queued.filter(e => !summarizedIds.has(e.videoId))
+             .map(e => ({ ...e, summarized: false, when: e.addedAt })),
+  ].sort((a, b) => b.when - a.when);
+}
+
 function render() {
   const q = $('search').value.trim().toLowerCase();
-  const onLibrary = activeTab === 'library';
+  const items = allItems();
+  const pending = items.filter(e => !e.summarized).length;
 
-  const lib = entries.filter(e => matches(e, q));
-  const que = queued.filter(e => matches(e, q));
+  const shown = items.filter(e =>
+    matches(e, q) &&
+    (activeState === 'all' || (activeState === 'pending' ? !e.summarized : e.summarized)));
 
-  const libList = $('library-list');
-  libList.textContent = '';
-  for (const e of lib) libList.appendChild(buildRow(e, true));
+  const list = $('library-list');
+  list.textContent = '';
+  for (const e of shown) list.appendChild(buildRow(e, e.summarized));
 
-  const queList = $('queue-list');
-  queList.textContent = '';
-  for (const e of que) queList.appendChild(buildRow(e, false));
-
-  $('library-count').textContent = String(entries.length);
-  $('queue-count').textContent = String(queued.length);
-  $('library-head').hidden = entries.length + queued.length === 0;
-  $('search-row').hidden = entries.length + queued.length <= 6;
-
-  libList.hidden = !onLibrary;
-  queList.hidden = onLibrary;
-
-  const shown = onLibrary ? lib : que;
-  const total = onLibrary ? entries : queued;
-  $('library-empty').hidden = !(onLibrary && total.length === 0);
-  $('queue-empty').hidden = !(!onLibrary && total.length === 0);
-  $('library-none').hidden = !(total.length > 0 && shown.length === 0);
+  $('library-count').textContent = String(items.length);
+  $('pending-count').textContent = pending ? String(pending) : '';
+  $('library-head').hidden = items.length === 0;
+  $('state-bar').hidden = items.length === 0;
+  $('search-row').hidden = items.length <= 6;
+  $('library-empty').hidden = items.length !== 0;
+  $('library-none').hidden = !(items.length > 0 && shown.length === 0);
 
   renderCollectionBar();
   renderSelectBar();
 }
 
-function selectTab(name) {
-  activeTab = name;
-  for (const b of document.querySelectorAll('.lib-tab')) {
-    const on = b.dataset.tab === name;
-    b.classList.toggle('is-active', on);
-    b.setAttribute('aria-selected', String(on));
+function setState(name) {
+  activeState = name;
+  for (const b of document.querySelectorAll('.state-chip')) {
+    b.classList.toggle('is-active', b.dataset.state === name);
   }
   render();
 }
@@ -189,11 +190,12 @@ function buildRow(entry, summarized) {
   meta.appendChild(sep);
   meta.appendChild(el('span', 'mono', relativeTime(summarized ? entry.savedAt : entry.addedAt)));
   main.appendChild(meta);
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   const bits = [];
-  if (entry.summary) bits.push(`${takeawaysOf(entry).length} pts`);
-  if (entry.chapters?.length) bits.push(`${entry.chapters.length} ch`);
-  if (entry.clips?.length) bits.push(`${entry.clips.length} clips`);
-  main.appendChild(el('p', 'row-pts mono', summarized ? (bits.join(' · ') || 'saved') : 'not summarized'));
+  if (entry.summary) bits.push('Summary');
+  if (entry.chapters?.length) bits.push(plural(entry.chapters.length, 'chapter'));
+  if (entry.clips?.length) bits.push(plural(entry.clips.length, 'clip'));
+  main.appendChild(el('p', 'row-pts', bits.length ? bits.join(' · ') : 'Not summarized yet'));
 
   li.append(box, thumb, main, del);
 
@@ -291,9 +293,7 @@ function renderDetailCollections() {
 
 // ── Selection ────────────────────────────────────────────────────────────────
 function selectedEntries() {
-  const byId = new Map();
-  for (const e of entries) byId.set(e.videoId, { ...e, summarized: true });
-  for (const e of queued) if (!byId.has(e.videoId)) byId.set(e.videoId, { ...e, summarized: false });
+  const byId = new Map(allItems().map(e => [e.videoId, e]));
   return [...selected].map(id => byId.get(id)).filter(Boolean);
 }
 
@@ -573,8 +573,8 @@ function wire() {
   });
 
   $('search').addEventListener('input', render);
-  for (const b of document.querySelectorAll('.lib-tab')) {
-    b.addEventListener('click', () => selectTab(b.dataset.tab));
+  for (const b of document.querySelectorAll('.state-chip')) {
+    b.addEventListener('click', () => setState(b.dataset.state));
   }
   document.addEventListener('click', (ev) => { if (!ev.target.closest('.row')) clearConfirm(); });
 
