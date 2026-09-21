@@ -1,5 +1,11 @@
-const MODEL = 'gemini-3.6-flash';
-const CACHE_VERSION = 'v1';
+const MODEL = 'gemini-3.7-flash';
+
+// Google sheds load per model: in testing 3.6 and 3.8 were both returning
+// "high demand" 503s while 3.7 served normally. Same price and token rate
+// across all three, so falling through costs nothing and keeps the product up.
+const MODEL_CHAIN = ['gemini-3.7-flash', 'gemini-3.8-flash', 'gemini-3.6-flash'];
+const CAPACITY_STATUSES = new Set([429, 503]);
+const CACHE_VERSION = 'v2';
 const FREE_PER_MONTH = 5;
 const IP_PER_MONTH = FREE_PER_MONTH * 6;
 
@@ -19,99 +25,60 @@ const WAIT_STEP_MS = 1500;
 
 const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
-const KINDS = {
-  summarize: {
-    field: 'summary',
-    prompt: `You are a YouTube video summarizer. Watch and analyze this video.
-Return a JSON object with:
-- takeaways: array of 3-5 key points, each under 20 words
+// Frames sampled per second. Audio is tokenized separately and is fixed, so
+// this is the only lever on the per-video cost that does not drop the speech.
+const VIDEO_FPS = 1;
+
+// Admin-only: lets the measurement endpoints compare models without a deploy.
+const TEST_MODELS = new Set(['gemini-3.6-flash', 'gemini-3.7-flash', 'gemini-3.8-flash']);
+const pickModel = (m) => (TEST_MODELS.has(m) ? m : null);
+
+const ANALYSIS_PROMPT = `Watch this video and analyze it. Return one JSON object containing all of the following.
+
+SUMMARY
+- takeaways: 3-5 key points, each under 20 words
 - fullSummary: 100-150 words summarizing the video, plain text
-- videoType: one of tutorial, lecture, interview, news, entertainment, other`,
-    schema: {
-      type: 'object',
-      properties: {
-        takeaways: { type: 'array', items: { type: 'string' } },
-        fullSummary: { type: 'string' },
-        videoType: { type: 'string' },
-      },
-      required: ['takeaways', 'fullSummary', 'videoType'],
-    },
-    validate: (p) => Array.isArray(p.takeaways) && typeof p.fullSummary === 'string',
-  },
+- videoType: one of tutorial, lecture, interview, news, entertainment, other
 
-  chapters: {
-    field: 'chapters',
-    prompt: `Watch this video and break it into chapters.
-Return a JSON object with a "chapters" array. Each chapter needs:
-- startSec: when it begins, in seconds from the start
-- endSec: when it ends, in seconds
-- title: 3-6 words naming what this section covers
-- detail: one sentence on what is actually said or shown
-Produce 4-8 chapters covering the whole video, in order, without overlaps.`,
-    schema: {
-      type: 'object',
-      properties: {
-        chapters: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              startSec: { type: 'number' }, endSec: { type: 'number' },
-              title: { type: 'string' }, detail: { type: 'string' },
-            },
-            required: ['startSec', 'endSec', 'title', 'detail'],
-          },
-        },
-      },
-      required: ['chapters'],
-    },
-    validate: (p) => Array.isArray(p.chapters),
-    unwrap: (p) => p.chapters,
-  },
+CHAPTERS
+- chapters: 4-8 sections covering the whole video, in order, without overlaps. Each has startSec and endSec in seconds from the start, a title of 3-6 words naming what the section covers, and detail: one sentence on what is actually said or shown.
 
-  clips: {
-    field: 'clips',
-    prompt: `Find the moments in this video that would work as standalone short-form clips.
-Return a JSON object with a "clips" array of 3-5 entries, best first. Each needs:
-- startSec / endSec: cut points in seconds, aiming for 20-60 seconds
-- hook: the opening line of the clip, under 12 words. Write the words that open it, not a description of it.
-- caption: a post caption under 150 characters, no hashtags
-- why: one sentence on why this works standalone
-- score: 0-100 confidence it would perform
-Hold a real bar. A weak clip wastes the creator's time, so two strong clips beat five mediocre ones, and an empty array is the correct answer when nothing in the video genuinely stands alone. Only include a clip that makes sense to someone who has not seen the rest of the video, and score honestly rather than generously.`,
-    schema: {
-      type: 'object',
-      properties: {
-        clips: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              startSec: { type: 'number' }, endSec: { type: 'number' },
-              hook: { type: 'string' }, caption: { type: 'string' },
-              why: { type: 'string' }, score: { type: 'number' },
-            },
-            required: ['startSec', 'endSec', 'hook', 'caption', 'why', 'score'],
-          },
-        },
-      },
-      required: ['clips'],
-    },
-    validate: (p) => Array.isArray(p.clips),
-    unwrap: (p) => p.clips,
+CLIPS
+- clips: moments that would work as standalone short-form clips for TikTok, Reels or YouTube Shorts, best first. Each has startSec and endSec (aim for 20-60 seconds), hook (the opening line of the clip, under 12 words — the words that open it, not a description of it), caption (under 150 characters, no hashtags), why (one sentence on why it works standalone), and score (0-100 confidence it would perform).
+  Hold a real bar. Two strong clips beat five mediocre ones, and an empty array is the right answer when nothing genuinely stands alone. Only include a clip that makes sense to someone who has not seen the rest of the video, and score honestly rather than generously.`;
+
+const TIMED = (props, required) => ({
+  type: 'array',
+  items: { type: 'object', properties: props, required },
+});
+
+const ANALYSIS_SCHEMA = {
+  type: 'object',
+  properties: {
+    takeaways: { type: 'array', items: { type: 'string' } },
+    fullSummary: { type: 'string' },
+    videoType: { type: 'string' },
+    chapters: TIMED(
+      { startSec: { type: 'number' }, endSec: { type: 'number' }, title: { type: 'string' }, detail: { type: 'string' } },
+      ['startSec', 'endSec', 'title', 'detail']),
+    clips: TIMED(
+      { startSec: { type: 'number' }, endSec: { type: 'number' }, hook: { type: 'string' },
+        caption: { type: 'string' }, why: { type: 'string' }, score: { type: 'number' } },
+      ['startSec', 'endSec', 'hook', 'caption', 'why', 'score']),
   },
+  required: ['takeaways', 'fullSummary', 'videoType', 'chapters', 'clips'],
 };
 
+// The three feature routes are views over one analysis: whichever is asked for
+// first pays for the video once, and the other two are then cache hits.
 const KIND_BY_PATH = {
-  '/v1/summarize': 'summarize',
-  '/v1/chapters': 'chapters',
-  '/v1/clips': 'clips',
+  '/v1/analyze': 'analyze',
+  '/v1/summarize': 'analyze',
+  '/v1/chapters': 'analyze',
+  '/v1/clips': 'analyze',
   '/v1/synthesize': 'synthesize',
 };
 
-// Hotspots come from the client, so only numbers are ever read out of them and
-// the prompt text is built here. Passing client strings into a prompt would be
-// an injection vector.
 function hotspotSpans(raw) {
   if (!Array.isArray(raw)) return [];
   return raw
@@ -140,18 +107,34 @@ export default {
 
     const url = new URL(request.url);
 
-    if (url.pathname === '/admin' || url.pathname === '/admin/stats' || url.pathname === '/admin/count') {
+    if (url.pathname === '/admin' || url.pathname === '/admin/stats' || url.pathname === '/admin/count' || url.pathname === '/admin/trial') {
       if (request.method !== 'GET') return new Response('Method not allowed', { status: 405 });
       const token = env.ADMIN_TOKEN;
       // No secret configured means no admin surface at all, rather than an open one.
       if (!token || url.searchParams.get('k') !== token) {
         return new Response('Not found', { status: 404 });
       }
+      if (url.pathname === '/admin/trial') {
+        const v = url.searchParams.get('v') || '';
+        const fps = Number(url.searchParams.get('fps')) || VIDEO_FPS;
+        if (!VIDEO_ID_RE.test(v)) return new Response('bad v', { status: 400 });
+        const meter = {};
+        const started = Date.now();
+        try {
+          const result = await callGemini(`https://www.youtube.com/watch?v=${v}`, env.GEMINI_API_KEY,
+            'analyze', '', [], meter, fps, pickModel(url.searchParams.get('model')));
+          return new Response(JSON.stringify({ videoId: v, fps, model: pickModel(url.searchParams.get('model')), ms: Date.now() - started, usage: meter, result }),
+            { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+        } catch (err) {
+          return new Response(JSON.stringify({ videoId: v, fps, error: err.message, usage: meter }),
+            { status: 502, headers: { 'content-type': 'application/json' } });
+        }
+      }
       if (url.pathname === '/admin/count') {
         const v = url.searchParams.get('v') || '';
         const end = Math.min(MAX_VIDEO_SECONDS, Math.max(1, Number(url.searchParams.get('end')) || MAX_VIDEO_SECONDS));
         if (!VIDEO_ID_RE.test(v)) return new Response('bad v', { status: 400 });
-        return new Response(JSON.stringify({ videoId: v, endSec: end, ...(await countVideoTokens(v, end, env.GEMINI_API_KEY, Number(url.searchParams.get('fps')) || null)) }),
+        return new Response(JSON.stringify({ videoId: v, endSec: end, ...(await countVideoTokens(v, end, env.GEMINI_API_KEY, Number(url.searchParams.get('fps')) || null, pickModel(url.searchParams.get('model')))) }),
           { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
       }
       return url.pathname === '/admin'
@@ -208,11 +191,11 @@ async function handleSummarize(request, env, ctx, origin, clientIp, kind) {
   }
 
   const videoUrl = `https://www.youtube.com/watch?v=${videoId}`;
-  const spans = kind === 'clips' ? hotspotSpans(body.hotspots) : [];
-  const extra = kind === 'clips' ? hotspotLine(spans) : '';
-  // Hotspots change the answer, so they must not collide in the cache.
-  const variant = extra ? `:h${extra.length}` : '';
-  const cacheKey = `${kind}:${CACHE_VERSION}:${MODEL}:${videoId}${variant}`;
+  // Replay data is public and identical for every viewer of a video, so
+  // whichever request arrives first supplies it and the result is shared.
+  const spans = hotspotSpans(body.hotspots);
+  const extra = hotspotLine(spans);
+  const cacheKey = `${kind}:${CACHE_VERSION}:${MODEL}:f${VIDEO_FPS}:${videoId}`;
   const inflightKey = `inflight:${cacheKey}`;
 
   // Cache hits cost us nothing, so they are free and never touch quota. They
@@ -220,7 +203,7 @@ async function handleSummarize(request, env, ctx, origin, clientIp, kind) {
   const cached = await env.CACHE.get(cacheKey, 'json');
   if (cached) {
     ctx.waitUntil(bumpHit(env).catch(e => console.error('hit counter failed', e && e.message)));
-    return json({ [KINDS[kind].field]: cached, fromCache: true }, 200, origin, env);
+    return json({ ...cached, fromCache: true }, 200, origin, env);
   }
 
   // Single-flight. Without it, every concurrent viewer of one newly-popular
@@ -230,7 +213,7 @@ async function handleSummarize(request, env, ctx, origin, clientIp, kind) {
   // actually bound the damage.
   if (await env.CACHE.get(inflightKey)) {
     const settled = await waitForCache(env, cacheKey);
-    if (settled) return json({ [KINDS[kind].field]: settled, fromCache: true }, 200, origin, env);
+    if (settled) return json({ ...settled, fromCache: true }, 200, origin, env);
     return json({ error: 'IN_PROGRESS' }, 503, origin, env, { 'Retry-After': '20' });
   }
   await env.CACHE.put(inflightKey, '1', { expirationTtl: INFLIGHT_TTL });
@@ -308,7 +291,7 @@ async function reserveAndSummarize(env, ctx, origin, { videoUrl, cacheKey, insta
   );
 
   return json(
-    { [KINDS[kind].field]: result, remaining: Math.max(0, FREE_PER_MONTH - installCount) },
+    { ...result, remaining: Math.max(0, FREE_PER_MONTH - installCount) },
     200, origin, env
   );
 }
@@ -390,15 +373,18 @@ const SYNTH_SCHEMA = {
 };
 
 async function callGeminiText(prompt, apiKey, meter = null) {
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${apiKey}`,
-    { method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
+  const body = JSON.stringify({
         contents: [{ parts: [{ text: prompt }] }],
         generationConfig: { temperature: 0.4, maxOutputTokens: 4096,
           responseMimeType: 'application/json', responseSchema: SYNTH_SCHEMA },
-      }) }
-  );
+      });
+  let res;
+  for (const m of MODEL_CHAIN) {
+    res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`,
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    if (!CAPACITY_STATUSES.has(res.status)) break;
+    console.error('gemini capacity (synthesis)', m, res.status, 'trying next model');
+  }
   if (!res.ok) {
     console.error('gemini text error', res.status);
     throw upstreamError(`GEMINI_${res.status}`, res.status === 200);
@@ -429,20 +415,16 @@ async function waitForCache(env, cacheKey) {
 
 // ── Gemini ───────────────────────────────────────────────────────────────────
 
-async function callGemini(videoUrl, apiKey, kind, extra, spans = [], meter = null) {
-  const spec = KINDS[kind];
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${apiKey}`;
-
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
+async function callGemini(videoUrl, apiKey, kind, extra, spans = [], meter = null, fps = VIDEO_FPS, model = null) {
+  // An explicit model is for measurement and must not silently switch.
+  const chain = model ? [model] : MODEL_CHAIN;
+  const body = JSON.stringify({
       contents: [{
         parts: [
-          { text: spec.prompt + (extra || '') },
+          { text: ANALYSIS_PROMPT + (extra || '') },
           {
             fileData: { mimeType: 'video/mp4', fileUri: videoUrl },
-            videoMetadata: { startOffset: '0s', endOffset: `${MAX_VIDEO_SECONDS}s` },
+            videoMetadata: { startOffset: '0s', endOffset: `${MAX_VIDEO_SECONDS}s`, fps },
           },
         ],
       }],
@@ -451,10 +433,19 @@ async function callGemini(videoUrl, apiKey, kind, extra, spans = [], meter = nul
         maxOutputTokens: 8192,
         mediaResolution: 'MEDIA_RESOLUTION_LOW',
         responseMimeType: 'application/json',
-        responseSchema: spec.schema,
+        responseSchema: ANALYSIS_SCHEMA,
       },
-    }),
-  });
+    });
+
+  let res, used;
+  for (const m of chain) {
+    used = m;
+    res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`,
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    if (!CAPACITY_STATUSES.has(res.status)) break;
+    console.error('gemini capacity', m, res.status, 'trying next model');
+  }
+  if (meter) meter.model = used;
 
   if (!res.ok) {
     const detail = await res.text().catch(() => '');
@@ -481,36 +472,43 @@ async function callGemini(videoUrl, apiKey, kind, extra, spans = [], meter = nul
   } catch {
     throw upstreamError('BAD_JSON', true);
   }
-  if (!spec.validate(parsed)) throw upstreamError('BAD_SHAPE', true);
+  return shapeAnalysis(parsed, spans);
+}
 
-  if (kind === 'summarize') {
-    return {
-      takeaways: parsed.takeaways.slice(0, 5).map(String),
-      fullSummary: parsed.fullSummary,
-      videoType: typeof parsed.videoType === 'string' ? parsed.videoType : 'other',
-    };
+// Only the summary is mandatory: a video can honestly have no clip-worthy
+// moment, and one malformed chapter should not throw away a paid-for summary.
+function shapeAnalysis(parsed, spans) {
+  if (!Array.isArray(parsed.takeaways) || typeof parsed.fullSummary !== 'string') {
+    throw upstreamError('BAD_SHAPE', true);
   }
 
-  // Timed results are clamped to the window we actually analysed, so a
+  // Timed results are clamped to the window actually analysed, so a
   // hallucinated timestamp cannot send the player past the end of the clip.
-  const items = spec.unwrap(parsed)
-    .filter(x => Number.isFinite(x.startSec) && Number.isFinite(x.endSec) && x.endSec > x.startSec)
+  const timed = (arr) => (Array.isArray(arr) ? arr : [])
+    .filter(x => x && Number.isFinite(x.startSec) && Number.isFinite(x.endSec) && x.endSec > x.startSec)
     .map(x => ({
       ...x,
       startSec: Math.max(0, Math.min(MAX_VIDEO_SECONDS, x.startSec)),
       endSec: Math.max(0, Math.min(MAX_VIDEO_SECONDS, x.endSec)),
     }));
 
-  if (kind !== 'clips') return items.slice(0, 8);
-
-  // Replay-backed clips sit on a section viewers actually rewound to, which is
-  // evidence the model cannot produce on its own — so it is marked, and it
-  // earns a lower bar than a clip the model merely liked.
-  return items
-    .map(c => ({ ...c, replayBacked: overlaps(c, spans) }))
-    .filter(c => c.replayBacked || (c.score || 0) >= CLIP_SCORE_FLOOR)
-    .sort((a, b) => (b.replayBacked === a.replayBacked ? (b.score || 0) - (a.score || 0) : (b.replayBacked ? 1 : -1)))
-    .slice(0, 5);
+  return {
+    summary: {
+      takeaways: parsed.takeaways.slice(0, 5).map(String),
+      fullSummary: parsed.fullSummary,
+      videoType: typeof parsed.videoType === 'string' ? parsed.videoType : 'other',
+    },
+    chapters: timed(parsed.chapters).sort((a, b) => a.startSec - b.startSec).slice(0, 8),
+    // Replay-backed clips sit on a section viewers actually rewound to — evidence
+    // the model cannot produce on its own — so they earn a lower bar and sort first.
+    clips: timed(parsed.clips)
+      .map(c => ({ ...c, replayBacked: overlaps(c, spans) }))
+      .filter(c => c.replayBacked || (c.score || 0) >= CLIP_SCORE_FLOOR)
+      .sort((a, b) => (b.replayBacked === a.replayBacked
+        ? (b.score || 0) - (a.score || 0)
+        : (b.replayBacked ? 1 : -1)))
+      .slice(0, 5),
+  };
 }
 
 function upstreamError(message, billed) {
@@ -614,7 +612,9 @@ function readUsage(data, meter) {
   const u = data && data.usageMetadata;
   if (!u || !meter) return;
   meter.in = u.promptTokenCount || 0;
-  meter.out = (u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0);
+  meter.visible = u.candidatesTokenCount || 0;
+  meter.thoughts = u.thoughtsTokenCount || 0;
+  meter.out = meter.visible + meter.thoughts;
 }
 
 async function recordTokens(env, day, meter) {
@@ -626,14 +626,14 @@ async function recordTokens(env, day, meter) {
 }
 
 // Free: Gemini's countTokens reports what a request would cost without running it.
-async function countVideoTokens(videoId, endSec, apiKey, fps) {
+async function countVideoTokens(videoId, endSec, apiKey, fps, model = MODEL) {
   const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:countTokens?key=${apiKey}`,
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:countTokens?key=${apiKey}`,
     { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ generateContentRequest: {
-        model: `models/${MODEL}`,
+        model: `models/${model}`,
         contents: [{ parts: [
-          { text: KINDS.summarize.prompt },
+          { text: ANALYSIS_PROMPT },
           { fileData: { mimeType: 'video/mp4', fileUri: `https://www.youtube.com/watch?v=${videoId}` },
             videoMetadata: { startOffset: '0s', endOffset: `${endSec}s`, ...(fps ? { fps } : {}) } },
         ] }],
