@@ -151,7 +151,7 @@ export default {
         const v = url.searchParams.get('v') || '';
         const end = Math.min(MAX_VIDEO_SECONDS, Math.max(1, Number(url.searchParams.get('end')) || MAX_VIDEO_SECONDS));
         if (!VIDEO_ID_RE.test(v)) return new Response('bad v', { status: 400 });
-        return new Response(JSON.stringify({ videoId: v, endSec: end, ...(await countVideoTokens(v, end, env.GEMINI_API_KEY)) }),
+        return new Response(JSON.stringify({ videoId: v, endSec: end, ...(await countVideoTokens(v, end, env.GEMINI_API_KEY, Number(url.searchParams.get('fps')) || null)) }),
           { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
       }
       return url.pathname === '/admin'
@@ -626,7 +626,7 @@ async function recordTokens(env, day, meter) {
 }
 
 // Free: Gemini's countTokens reports what a request would cost without running it.
-async function countVideoTokens(videoId, endSec, apiKey) {
+async function countVideoTokens(videoId, endSec, apiKey, fps) {
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:countTokens?key=${apiKey}`,
     { method: 'POST', headers: { 'content-type': 'application/json' },
@@ -635,7 +635,7 @@ async function countVideoTokens(videoId, endSec, apiKey) {
         contents: [{ parts: [
           { text: KINDS.summarize.prompt },
           { fileData: { mimeType: 'video/mp4', fileUri: `https://www.youtube.com/watch?v=${videoId}` },
-            videoMetadata: { startOffset: '0s', endOffset: `${endSec}s` } },
+            videoMetadata: { startOffset: '0s', endOffset: `${endSec}s`, ...(fps ? { fps } : {}) } },
         ] }],
         generationConfig: { mediaResolution: 'MEDIA_RESOLUTION_LOW' },
       } }) }
