@@ -102,6 +102,7 @@ function setView(name) {
 async function reload() {
   [entries, queued, collections] = await Promise.all([listLibrary(), listQueue(), listCollections()]);
   render();
+  if (typeof paintStorage === 'function') await paintStorage();
 }
 
 function matches(e, q) {
@@ -565,6 +566,26 @@ const upgrade = () => { try { chrome.runtime.sendMessage({ type: 'OPEN_UPGRADE_P
 // ── Markdown folder ──────────────────────────────────────────────────────────
 let vaultHandle = null;
 
+async function paintStorage() {
+  const { bytes, pressure } = await vault.storageUsed();
+  const pct = Math.min(100, Math.round(pressure * 100));
+  $('storage-label').textContent = `${vault.formatBytes(bytes)} stored in Chrome`;
+  const bar = $('storage-meter');
+  bar.style.width = `${Math.max(2, pct)}%`;
+  bar.style.background = pct >= 85 ? 'var(--yts-danger)' : pct >= 60 ? 'var(--yts-gold-400)' : 'var(--yts-em-400)';
+
+  // Storage is uncapped, so this only matters once it is big enough to slow
+  // the profile down — and then the folder is the honest remedy.
+  if (pct >= 60 && !vaultHandle) {
+    paintVault('Getting large. A Markdown folder keeps these outside Chrome.');
+  }
+}
+
+async function paintNudge() {
+  const show = vault.isSupported() && await vault.shouldNudge(entries.length, Boolean(vaultHandle));
+  $('vault-nudge').hidden = !show;
+}
+
 function paintVault(status) {
   const supported = vault.isSupported();
   $('vault-group').hidden = !supported;
@@ -595,6 +616,7 @@ async function chooseVault() {
   try {
     vaultHandle = await vault.chooseFolder();
     paintVault('');
+    $('vault-nudge').hidden = true;
     await syncVault();
   } catch {
     paintVault('No folder chosen.');
@@ -669,6 +691,15 @@ function wire() {
     flash(ev.currentTarget, 'Copied');
   });
 
+  $('nudge-go').addEventListener('click', async () => {
+    setView('settings');
+    await chooseVault();
+  });
+  $('nudge-no').addEventListener('click', async () => {
+    await vault.dismissNudge();
+    $('vault-nudge').hidden = true;
+  });
+
   $('vault-choose').addEventListener('click', chooseVault);
   $('vault-sync').addEventListener('click', () => syncVault());
   $('vault-forget').addEventListener('click', forgetVault);
@@ -692,6 +723,8 @@ async function init() {
   paintPlan();
   await reload();
   await initVault();
+  await paintStorage();
+  await paintNudge();
 }
 
 init();

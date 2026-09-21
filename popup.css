@@ -1144,3 +1144,20 @@ ol, ul { list-style: none; }
 }
 #vault-name:empty { display: none; }
 #vault-status { margin-top: 8px; }
+
+/* ═══ FOLDER NUDGE ═════════════════════════════════════════════════════════ */
+#vault-nudge {
+  margin: 10px 12px 2px;
+  padding: 13px 14px;
+  border: 1px solid var(--yts-gold-edge);
+  border-radius: var(--yts-r-md);
+  background: var(--yts-gold-tint);
+}
+#nudge-title { font-size: 13px; font-weight: 600; color: var(--yts-gold-200); margin-bottom: 4px; }
+#nudge-body { font-size: 12px; color: var(--yts-text-muted); line-height: 1.55; }
+#nudge-actions { display: flex; gap: 6px; margin-top: 11px; }
+#nudge-actions .sel-act { flex: none; padding: 0 12px; }
+
+#storage-row { margin-top: 12px; }
+#storage-label { font-size: 10.5px; color: var(--yts-text-faint); }
+#storage-row .meter { margin-top: 6px; }

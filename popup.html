@@ -60,6 +60,17 @@
           <input id="search" class="search-input" type="text" placeholder="Search titles and channels" autocomplete="off" spellcheck="false" aria-label="Search library">
         </div>
 
+        <div id="vault-nudge" hidden>
+          <div id="nudge-text">
+            <p id="nudge-title">Keep these as files?</p>
+            <p id="nudge-body">Write every summary to a folder on your Mac — an Obsidian vault, Dropbox, anywhere. They stay yours if you ever uninstall.</p>
+          </div>
+          <div id="nudge-actions">
+            <button id="nudge-go" class="sel-act is-primary" type="button">Choose folder</button>
+            <button id="nudge-no" class="sel-collect" type="button">Not now</button>
+          </div>
+        </div>
+
         <ul id="library-list" class="ledger"></ul>
 
         <div id="library-empty" class="empty" hidden>
@@ -210,6 +221,10 @@
             </div>
           </div>
           <p id="vault-status" class="select-note"></p>
+          <div id="storage-row">
+            <span id="storage-label" class="mono"></span>
+            <div class="meter"><div id="storage-meter" class="meter-fill"></div></div>
+          </div>
         </div>
 
         <div class="group">

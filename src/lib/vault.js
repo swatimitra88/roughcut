@@ -147,3 +147,36 @@ export async function syncAll(handle, entries) {
   }
   return { written, failed };
 }
+
+const NUDGE_KEY = 'vault_nudge_dismissed';
+const NUDGE_AFTER = 3;
+
+// chrome.storage.local caps at ~10MB without unlimitedStorage. With it the cap
+// is gone, but usage is still worth surfacing — a bloated profile is slow.
+const SOFT_LIMIT_BYTES = 8 * 1024 * 1024;
+
+export async function storageUsed() {
+  try {
+    const bytes = await chrome.storage.local.getBytesInUse(null);
+    return { bytes, pressure: bytes / SOFT_LIMIT_BYTES };
+  } catch {
+    return { bytes: 0, pressure: 0 };
+  }
+}
+
+export function formatBytes(b) {
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(0)} KB`;
+  return `${(b / 1024 / 1024).toFixed(1)} MB`;
+}
+
+// The offer only earns its place once the user has enough saved to lose.
+export async function shouldNudge(entryCount, hasFolder) {
+  if (hasFolder || entryCount < NUDGE_AFTER) return false;
+  const { [NUDGE_KEY]: dismissed } = await chrome.storage.local.get(NUDGE_KEY);
+  return !dismissed;
+}
+
+export async function dismissNudge() {
+  await chrome.storage.local.set({ [NUDGE_KEY]: true });
+}
