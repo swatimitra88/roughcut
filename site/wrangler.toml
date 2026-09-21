@@ -3,5 +3,12 @@
 name = "roughcut"
 compatibility_date = "2026-09-01"
 
+# Custom domains create their own DNS records and certificates on deploy,
+# which is why none were added by hand in the Cloudflare dashboard.
+routes = [
+  { pattern = "rough-cut.in", custom_domain = true },
+  { pattern = "www.rough-cut.in", custom_domain = true },
+]
+
 [assets]
 directory = "./public"
