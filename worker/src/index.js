@@ -140,12 +140,19 @@ export default {
 
     const url = new URL(request.url);
 
-    if (url.pathname === '/admin' || url.pathname === '/admin/stats') {
+    if (url.pathname === '/admin' || url.pathname === '/admin/stats' || url.pathname === '/admin/count') {
       if (request.method !== 'GET') return new Response('Method not allowed', { status: 405 });
       const token = env.ADMIN_TOKEN;
       // No secret configured means no admin surface at all, rather than an open one.
       if (!token || url.searchParams.get('k') !== token) {
         return new Response('Not found', { status: 404 });
+      }
+      if (url.pathname === '/admin/count') {
+        const v = url.searchParams.get('v') || '';
+        const end = Math.min(MAX_VIDEO_SECONDS, Math.max(1, Number(url.searchParams.get('end')) || MAX_VIDEO_SECONDS));
+        if (!VIDEO_ID_RE.test(v)) return new Response('bad v', { status: 400 });
+        return new Response(JSON.stringify({ videoId: v, endSec: end, ...(await countVideoTokens(v, end, env.GEMINI_API_KEY)) }),
+          { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
       }
       return url.pathname === '/admin'
         ? new Response(DASHBOARD_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
@@ -275,9 +282,13 @@ async function reserveAndSummarize(env, ctx, origin, { videoUrl, cacheKey, insta
   }
 
   let result;
+  const meter = { in: 0, out: 0 };
   try {
-    result = await callGemini(videoUrl, env.GEMINI_API_KEY, kind, extra, spans);
+    result = await callGemini(videoUrl, env.GEMINI_API_KEY, kind, extra, spans, meter);
+    ctx.waitUntil(recordTokens(env, day, meter).catch(e => console.error('token record failed', e && e.message)));
   } catch (err) {
+    // A billed failure still cost tokens, so it is counted even though no result came back.
+    if (err.billed) ctx.waitUntil(recordTokens(env, day, meter).catch(() => {}));
     // Google bills a 200 even when its body is unusable, so only failures that
     // happened before we were charged are refunded. Refunding a truncated or
     // safety-blocked response would turn those videos into a free-call loop.
@@ -345,7 +356,9 @@ async function handleSynthesize(request, env, origin, clientIp) {
   }).join('\n\n');
 
   try {
-    const out = await callGeminiText(SYNTH_PROMPT(entries.length) + '\n\nSOURCES:\n' + sources, env.GEMINI_API_KEY);
+    const meter = { in: 0, out: 0 };
+    const out = await callGeminiText(SYNTH_PROMPT(entries.length) + '\n\nSOURCES:\n' + sources, env.GEMINI_API_KEY, meter);
+    await recordTokens(env, day, meter).catch(e => console.error('token record failed', e && e.message));
     return json({ synthesis: out, remaining: Math.max(0, FREE_PER_MONTH - installCount) }, 200, origin, env);
   } catch (err) {
     if (!err.billed) await release([() => refund(env, installKey), () => refundDaily(env, day)]);
@@ -376,7 +389,7 @@ const SYNTH_SCHEMA = {
   required: ['overview', 'themes', 'conflicts', 'gaps'],
 };
 
-async function callGeminiText(prompt, apiKey) {
+async function callGeminiText(prompt, apiKey, meter = null) {
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${apiKey}`,
     { method: 'POST', headers: { 'content-type': 'application/json' },
@@ -391,6 +404,7 @@ async function callGeminiText(prompt, apiKey) {
     throw upstreamError(`GEMINI_${res.status}`, res.status === 200);
   }
   const data = await res.json();
+  readUsage(data, meter);
   const candidate = data && data.candidates && data.candidates[0];
   const finish = candidate && candidate.finishReason;
 
@@ -415,7 +429,7 @@ async function waitForCache(env, cacheKey) {
 
 // ── Gemini ───────────────────────────────────────────────────────────────────
 
-async function callGemini(videoUrl, apiKey, kind, extra, spans = []) {
+async function callGemini(videoUrl, apiKey, kind, extra, spans = [], meter = null) {
   const spec = KINDS[kind];
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${apiKey}`;
 
@@ -451,6 +465,7 @@ async function callGemini(videoUrl, apiKey, kind, extra, spans = []) {
 
   // Past this point Google has charged us regardless of what comes back.
   const data = await res.json().catch(() => null);
+  readUsage(data, meter);
   const candidate = data && data.candidates && data.candidates[0];
   const finish = candidate && candidate.finishReason;
 
@@ -592,6 +607,42 @@ async function reserveDaily(env, day, cap) {
      RETURNING calls`
   ).bind(day, cap).first();
   return Boolean(row);
+}
+
+// Thinking tokens are billed at the output rate, so they are counted as output.
+function readUsage(data, meter) {
+  const u = data && data.usageMetadata;
+  if (!u || !meter) return;
+  meter.in = u.promptTokenCount || 0;
+  meter.out = (u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0);
+}
+
+async function recordTokens(env, day, meter) {
+  if (!meter || (!meter.in && !meter.out)) return;
+  await env.DB.prepare(
+    `INSERT INTO daily_spend (day, calls, in_tokens, out_tokens) VALUES (?1, 0, ?2, ?3)
+     ON CONFLICT(day) DO UPDATE SET in_tokens = in_tokens + ?2, out_tokens = out_tokens + ?3`
+  ).bind(day, meter.in, meter.out).run();
+}
+
+// Free: Gemini's countTokens reports what a request would cost without running it.
+async function countVideoTokens(videoId, endSec, apiKey) {
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:countTokens?key=${apiKey}`,
+    { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ generateContentRequest: {
+        model: `models/${MODEL}`,
+        contents: [{ parts: [
+          { text: KINDS.summarize.prompt },
+          { fileData: { mimeType: 'video/mp4', fileUri: `https://www.youtube.com/watch?v=${videoId}` },
+            videoMetadata: { startOffset: '0s', endOffset: `${endSec}s` } },
+        ] }],
+        generationConfig: { mediaResolution: 'MEDIA_RESOLUTION_LOW' },
+      } }) }
+  );
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) return { error: res.status };
+  return { totalTokens: body.totalTokens, byModality: body.promptTokensDetails || null };
 }
 
 async function bumpHit(env) {
