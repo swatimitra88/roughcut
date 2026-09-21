@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Privacy — Roughcut</title>
+<meta name="description" content="Roughcut summarizes YouTube videos, splits them into chapters, and finds the moments worth cutting into shorts.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="style.css">
+</head><body>
+<nav><div class="wrap"><a class="brand" href="index.html"><svg width="22" height="22" viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect x="4" y="13.5" width="24" height="14" rx="2.6" fill="#D9B75C"/><path d="M13.6 17.4v6.2l5.4-3.1z" fill="#0A0E0C"/><g transform="rotate(-13 4.6 12.6)"><rect x="4" y="5.6" width="24" height="6.6" rx="1.8" fill="#E9F5EF"/><path d="M8.4 5.6h3.1l-2.3 6.6H6.1zM15.2 5.6h3.1L16 12.2h-3.1zM22 5.6h3.1l-2.3 6.6h-3.1z" fill="#0B2018"/></g></svg>Roughcut</a><ul><li><a href="index.html">Home</a></li><li><a href="privacy.html" aria-current="page">Privacy</a></li><li><a href="terms.html">Terms</a></li><li><a href="refunds.html">Refunds</a></li></ul></div></nav>
+<main><div class="wrap">
+
+<h1>Privacy policy</h1>
+<p class="updated">Last updated 22 September 2026</p>
+
+<p>Roughcut is built so that almost nothing about you ever leaves your computer. This page lists everything that does, and why.</p>
+
+<h2>What stays on your computer</h2>
+<p>These are stored locally in your Chrome browser and are <strong>never sent to us</strong>:</p>
+<ul class="list">
+  <li>Your library: summaries, chapters, clips, and saved videos</li>
+  <li>Your collections and how you've organized them</li>
+  <li>Your settings, and the folder you choose for Markdown export</li>
+</ul>
+<p>Uninstalling the extension deletes this data from Chrome. If you connected a Markdown folder, the files there are yours and are not touched.</p>
+
+<h2>What we receive</h2>
+<div class="scroll"><table>
+  <tr><th>Data</th><th>Why</th><th>How long</th></tr>
+  <tr><td>The ID of a YouTube video you choose to analyze</td><td>To generate its summary, chapters or clips</td><td>Only while processing</td></tr>
+  <tr><td>A random install ID</td><td>To count your monthly free uses. It is generated on install and is not linked to your name, email or Google account</td><td>While you use Roughcut</td></tr>
+  <tr><td>Your IP address</td><td>To prevent abuse of the free tier. Our host, Cloudflare, processes it briefly to rate-limit requests, as any web server must. What we store is only a salted one-way hash, which cannot be reversed to recover your address — your actual IP is never written to our database</td><td>The hash is kept while needed to enforce monthly limits</td></tr>
+  <tr><td>Titles and summaries of videos you select to combine</td><td>Only when you use "Combine into one", to build the synthesis</td><td>Only while processing</td></tr>
+  <tr><td>Most-replayed timing data from the video page</td><td>To rank clips by what viewers rewatch. These are public numbers from YouTube, not about you</td><td>Only while processing</td></tr>
+</table></div>
+
+<h3>Shared cache</h3>
+<p>When we generate a summary, we keep a copy keyed to the <strong>video</strong>, not to you, so the next person who asks about the same video gets it instantly. These cached results contain nothing about who requested them. They expire after 90 days.</p>
+
+<h2>What we read on YouTube</h2>
+<p>On a YouTube watch page, the extension reads the video's ID, title, channel name, and public replay data so it can label your library and find clips. It does not read your YouTube account, history, comments, subscriptions, or anything on other websites.</p>
+
+<h2>Who else is involved</h2>
+<ul class="list">
+  <li><strong>Google (Gemini API)</strong> analyzes the video and generates the summary. It receives the video's public URL.</li>
+  <li><strong>Cloudflare</strong> hosts our server.</li>
+  <li><strong>Dodo Payments</strong> handles Pro subscriptions. If you subscribe, they collect your name, email and payment details under <a href="https://dodopayments.com/privacy-policy">their privacy policy</a>. We never see your card number.</li>
+</ul>
+
+<h2>What we don't do</h2>
+<ul class="list">
+  <li>No analytics, tracking pixels, or advertising</li>
+  <li>No selling or sharing of data with anyone else</li>
+  <li>No accounts — we don't know who you are unless you subscribe</li>
+</ul>
+
+<h2>Chrome Web Store</h2>
+<p>Roughcut's use of information received from Chrome APIs adheres to the <a href="https://developer.chrome.com/docs/webstore/program-policies/user-data-faq">Chrome Web Store User Data Policy</a>, including the Limited Use requirements. Data is used only to provide the features described above.</p>
+
+<h2>Your choices</h2>
+<p>You can delete any summary from your library at any time, or remove the extension to delete everything stored in Chrome. To have the usage records tied to your install ID deleted, email <span class="pending">[contact email]</span>.</p>
+
+<h2>Changes</h2>
+<p>If this policy changes in a way that affects what we collect, we'll update the date above and describe the change here.</p>
+
+</div></main>
+<footer><div class="wrap">
+<span>Roughcut is operated by Swati Mitra, India. Contact <span class="pending">[contact email]</span>.</span>
+<span>Not affiliated with YouTube or Google.</span>
+</div></footer>
+</body></html>
