@@ -198,6 +198,20 @@
           <div class="meter"><div id="plan-meter" class="meter-fill"></div></div>
         </div>
 
+        <div class="group" id="vault-group">
+          <p class="label"><span class="tick" aria-hidden="true"></span>Markdown folder<span class="label-rule" aria-hidden="true"></span></p>
+          <p class="about-body" id="vault-blurb">Keep a copy of every summary as a Markdown file in a folder you choose — an Obsidian vault, Dropbox, anywhere. Written on your machine, synced whenever you open this popup.</p>
+          <div id="vault-row">
+            <span id="vault-name" class="mono"></span>
+            <div id="vault-actions">
+              <button id="vault-choose" class="sel-act" type="button">Choose folder</button>
+              <button id="vault-sync" class="sel-act is-primary" type="button" hidden>Export all</button>
+              <button id="vault-forget" class="sel-collect" type="button" hidden>Disconnect</button>
+            </div>
+          </div>
+          <p id="vault-status" class="select-note"></p>
+        </div>
+
         <div class="group">
           <p class="label"><span class="tick" aria-hidden="true"></span>About<span class="label-rule" aria-hidden="true"></span></p>
           <p class="about-body">Roughcut summarizes YouTube videos, finds chapters, and surfaces clip-worthy moments. No account, no API key, nothing to configure.</p>

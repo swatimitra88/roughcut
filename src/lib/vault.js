@@ -1,0 +1,149 @@
+/* Writes the library out as Markdown files into a folder the user picks.
+   The directory handle is kept in IndexedDB rather than chrome.storage because
+   FileSystemDirectoryHandle is a structured-cloneable object that chrome.storage
+   cannot serialise. */
+
+const DB_NAME = 'roughcut-vault';
+const STORE = 'handles';
+const HANDLE_KEY = 'dir';
+
+function idb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function put(key, value) {
+  const db = await idb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).put(value, key);
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function get(key) {
+  const db = await idb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readonly');
+    const req = tx.objectStore(STORE).get(key);
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export function isSupported() {
+  return typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function';
+}
+
+export async function chooseFolder() {
+  const handle = await window.showDirectoryPicker({ id: 'roughcut', mode: 'readwrite' });
+  await put(HANDLE_KEY, handle);
+  return handle;
+}
+
+export async function getFolder() {
+  return get(HANDLE_KEY);
+}
+
+export async function forgetFolder() {
+  await put(HANDLE_KEY, null);
+}
+
+// Chrome drops write permission across restarts, so it has to be re-checked
+// rather than assumed from the stored handle.
+export async function folderReady(handle, { prompt = false } = {}) {
+  if (!handle) return false;
+  const opts = { mode: 'readwrite' };
+  if (await handle.queryPermission(opts) === 'granted') return true;
+  if (!prompt) return false;
+  return await handle.requestPermission(opts) === 'granted';
+}
+
+export function fileNameFor(entry) {
+  const slug = (entry.title || 'untitled')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 70) || 'untitled';
+  return `${slug}-${entry.videoId}.md`;
+}
+
+export function toMarkdown(entry) {
+  const fmt = (sec) => {
+    const v = Math.max(0, Math.round(sec));
+    const h = Math.floor(v / 3600), m = Math.floor((v % 3600) / 60), r = v % 60;
+    return h ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+             : `${m}:${String(r).padStart(2, '0')}`;
+  };
+  const url = entry.url || `https://www.youtube.com/watch?v=${entry.videoId}`;
+  const L = [];
+
+  // Front matter so note apps can index these without parsing the body.
+  L.push('---');
+  L.push(`title: "${(entry.title || '').replace(/"/g, '\\"')}"`);
+  if (entry.channel) L.push(`channel: "${entry.channel.replace(/"/g, '\\"')}"`);
+  L.push(`url: ${url}`);
+  L.push(`saved: ${new Date(entry.savedAt || Date.now()).toISOString()}`);
+  L.push('---', '');
+
+  L.push(`# ${entry.title || 'Untitled video'}`, '');
+  if (entry.channel) L.push(`**${entry.channel}** · [Watch](${url})`, '');
+  else L.push(`[Watch](${url})`, '');
+
+  const takeaways = entry.summary?.takeaways;
+  if (Array.isArray(takeaways) && takeaways.length) {
+    L.push('## Key takeaways', '');
+    takeaways.forEach(t => L.push(`- ${t}`));
+    L.push('');
+  }
+
+  if (entry.summary?.fullSummary) {
+    L.push('## Summary', '', entry.summary.fullSummary, '');
+  }
+
+  if (entry.chapters?.length) {
+    L.push('## Chapters', '');
+    entry.chapters.forEach(c => {
+      L.push(`- **[${fmt(c.startSec)}](${url}&t=${Math.round(c.startSec)}s)** — ${c.title}`);
+      if (c.detail) L.push(`  ${c.detail}`);
+    });
+    L.push('');
+  }
+
+  if (entry.clips?.length) {
+    L.push('## Clips', '');
+    entry.clips.forEach(c => {
+      const flag = c.replayBacked ? ' · most replayed' : '';
+      L.push(`### ${c.hook}`);
+      L.push(`[${fmt(c.startSec)}–${fmt(c.endSec)}](${url}&t=${Math.round(c.startSec)}s) · score ${Math.round(c.score)}${flag}`, '');
+      if (c.why) L.push(c.why, '');
+      if (c.caption) L.push(`> ${c.caption}`, '');
+    });
+  }
+
+  return L.join('\n');
+}
+
+export async function writeEntry(handle, entry) {
+  const file = await handle.getFileHandle(fileNameFor(entry), { create: true });
+  const w = await file.createWritable();
+  await w.write(toMarkdown(entry));
+  await w.close();
+}
+
+// Returns { written, failed } rather than throwing, so one bad entry cannot
+// abort a whole export.
+export async function syncAll(handle, entries) {
+  let written = 0, failed = 0;
+  for (const entry of entries) {
+    if (!entry.summary && !entry.chapters?.length && !entry.clips?.length) continue;
+    try { await writeEntry(handle, entry); written++; }
+    catch { failed++; }
+  }
+  return { written, failed };
+}

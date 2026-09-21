@@ -10,6 +10,7 @@ import {
 } from './lib/collections.js';
 import { getProStatus } from './lib/storage.js';
 import { FREE_PER_MONTH } from './lib/api.js';
+import * as vault from './lib/vault.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const TRASH = ['M3 4.5h10', 'M6.4 4.5V3.2h3.2v1.3', 'M4.5 4.5l.55 7.9a1 1 0 0 0 1 .93h3.9a1 1 0 0 0 1-.93l.55-7.9'];
@@ -561,6 +562,66 @@ function paintPlan() {
 
 const upgrade = () => { try { chrome.runtime.sendMessage({ type: 'OPEN_UPGRADE_PAGE' }); } catch { /* no-op */ } };
 
+// ── Markdown folder ──────────────────────────────────────────────────────────
+let vaultHandle = null;
+
+function paintVault(status) {
+  const supported = vault.isSupported();
+  $('vault-group').hidden = !supported;
+  if (!supported) return;
+
+  const on = Boolean(vaultHandle);
+  $('vault-name').textContent = on ? vaultHandle.name : '';
+  $('vault-choose').hidden = on;
+  $('vault-sync').hidden = !on;
+  $('vault-forget').hidden = !on;
+  if (status !== undefined) $('vault-status').textContent = status;
+}
+
+async function initVault() {
+  if (!vault.isSupported()) return paintVault();
+  vaultHandle = await vault.getFolder().catch(() => null);
+  paintVault(vaultHandle ? '' : 'No folder connected.');
+
+  // Silent catch-up on open. Without permission we say so rather than failing
+  // quietly, because the user's files would otherwise drift out of date unseen.
+  if (vaultHandle) {
+    if (await vault.folderReady(vaultHandle)) await syncVault(true);
+    else paintVault('Chrome needs permission again — press Export all.');
+  }
+}
+
+async function chooseVault() {
+  try {
+    vaultHandle = await vault.chooseFolder();
+    paintVault('');
+    await syncVault();
+  } catch {
+    paintVault('No folder chosen.');
+  }
+}
+
+async function syncVault(silent = false) {
+  if (!vaultHandle) return;
+  if (!await vault.folderReady(vaultHandle, { prompt: !silent })) {
+    return paintVault('Permission denied — cannot write to that folder.');
+  }
+  if (!silent) paintVault('Writing…');
+
+  const { written, failed } = await vault.syncAll(vaultHandle, entries);
+  paintVault(
+    written === 0 && failed === 0 ? 'Nothing to export yet.'
+    : failed ? `${written} written, ${failed} failed.`
+    : `${written} file${written === 1 ? '' : 's'} up to date in ${vaultHandle.name}.`
+  );
+}
+
+async function forgetVault() {
+  await vault.forgetFolder();
+  vaultHandle = null;
+  paintVault('Folder disconnected. Your files are untouched.');
+}
+
 // ── Wiring ───────────────────────────────────────────────────────────────────
 function wire() {
   $('nav-settings').addEventListener('click', () => setView('settings'));
@@ -608,6 +669,10 @@ function wire() {
     flash(ev.currentTarget, 'Copied');
   });
 
+  $('vault-choose').addEventListener('click', chooseVault);
+  $('vault-sync').addEventListener('click', () => syncVault());
+  $('vault-forget').addEventListener('click', forgetVault);
+
   for (const id of ['plan-upgrade', 'upgrade-btn', 'manage-btn']) {
     $(id)?.addEventListener('click', upgrade);
   }
@@ -626,6 +691,7 @@ async function init() {
 
   paintPlan();
   await reload();
+  await initVault();
 }
 
 init();
