@@ -13,6 +13,10 @@
      playing video). Warm brown-black shadows, never neutral black.
    ========================================================================= */
 
+/* Off a watch page the script stays loaded but the panel is put away. */
+#yt-summarizer-sidebar.yt-sum-away,
+#yt-sum-reopen.yt-sum-away { display: none !important; }
+
 /* ── TOKENS ───────────────────────────────────────────────────────────── */
 #yt-summarizer-sidebar,
 #yt-sum-reopen {
@@ -363,11 +367,10 @@
 /* Any numeral content.js chooses to wrap picks up the instrument treatment
    for free: "<span class="yt-sum-n">3</span> of 5 free summaries left". */
 #yt-summarizer-sidebar .yt-sum-n {
-  font-family: var(--yts-mono);
   font-weight: 600;
-  color: var(--yts-em-300);
+  color: var(--yts-text);
   font-variant-numeric: tabular-nums;
-  font-feature-settings: "tnum" 1, "cv01" 1;
+  font-feature-settings: "tnum" 1;
 }
 
 /* ── BUTTONS ──────────────────────────────────────────────────────────── */
@@ -481,25 +484,27 @@
 /* ── IDLE ─────────────────────────────────────────────────────────────── */
 /* Left-aligned, top-weighted. A machine at rest, not a splash screen. */
 #yt-summarizer-sidebar #yt-sum-idle { display: block; }
-
-#yt-summarizer-sidebar .yt-sum-hero { padding: 4px 0 18px; }
-
-#yt-summarizer-sidebar .yt-sum-hero-icon {
-  width: 30px;
-  height: 30px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-bottom: 14px;
-  border-radius: var(--yts-r-sm);
-  background: var(--yts-em-tint);
-  border: 1px solid var(--yts-em-edge);
-  color: var(--yts-em-300);
-  box-shadow: inset 0 1px 0 var(--yts-inset-hi);
+/* With the hero line gone the header's own lower half already spaces the
+   button from the brand; the body's top padding on top of it read as a hole.
+   The scroll mask goes with it — nothing here scrolls under the header, and it
+   would fade the button's top edge. */
+#yt-summarizer-sidebar #yt-sum-body:has(> #yt-sum-idle:not([hidden])) {
+  padding-top: 0;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+#yt-summarizer-sidebar #yt-sum-idle .yt-sum-primary {
+  height: 40px;
+  font-size: 13px;
+}
+#yt-summarizer-sidebar .yt-sum-idle-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 /* Role 7 — negative tracking is what separates product from class project */
-#yt-summarizer-sidebar .yt-sum-hero-title,
 #yt-summarizer-sidebar .yt-sum-state-title {
   font-size: 16px;
   font-weight: 600;
@@ -508,31 +513,29 @@
   color: var(--yts-text);
 }
 
-/* Role 8 */
-#yt-summarizer-sidebar .yt-sum-hero-sub {
-  margin-top: 6px;
-  font-size: 12.5px;
-  font-weight: 400;
-  line-height: 1.5;
-  color: var(--yts-text-dim);
-}
-
+/* The receipt: cost on the left, balance on the right, on one ruled line. */
 #yt-summarizer-sidebar #yt-sum-usage {
   display: flex;
   align-items: baseline;
-  gap: 7px;
-  margin-top: 10px;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--yts-hairline);
+  font-size: 11.5px;
+  color: var(--yts-text-dim);
+  font-variant-numeric: tabular-nums;
 }
 #yt-summarizer-sidebar #yt-sum-usage:empty { display: none; }
-#yt-summarizer-sidebar #yt-sum-usage::before {
-  content: "";
-  width: 3px;
-  height: 3px;
-  flex-shrink: 0;
-  border-radius: 0.5px;
-  background: var(--yts-em-400);
-  transform: translateY(-2px);
+#yt-summarizer-sidebar .yt-sum-usage-side {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0;
+  white-space: nowrap;
 }
+#yt-summarizer-sidebar .yt-sum-usage-side .yt-sum-n { margin-right: 3px; }
+#yt-summarizer-sidebar .yt-sum-usage-side .yt-sum-usage-run .yt-sum-n { margin-right: 0; }
+#yt-summarizer-sidebar .yt-sum-usage-side .yt-sum-more { margin-left: 12px; }
 
 /* ── LOADING ──────────────────────────────────────────────────────────── */
 /* THE GRADUATION RAIL, state one: the rail is in place and an emerald
@@ -936,41 +939,37 @@
 }
 
 /* ── PANEL CTA / LOADING / ERROR (chapters + clips) ───────────────────── */
-/* The idle hero at reduced scale. Left-aligned. */
-#yt-summarizer-sidebar .yt-sum-panel-cta { padding: 2px 0; }
-#yt-summarizer-sidebar .yt-sum-panel-cta-text { max-width: 34em; }
-#yt-summarizer-sidebar .yt-sum-panel-cta-note {
+/* Empty panel: a short line and its action on one row. */
+#yt-summarizer-sidebar .yt-sum-panel-cta {
   display: flex;
-  align-items: baseline;
-  gap: 7px;
-  margin-top: 8px;
-  color: var(--yts-text-faint);
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 0;
 }
-#yt-summarizer-sidebar .yt-sum-panel-cta-note::before {
-  content: "";
-  width: 3px;
-  height: 3px;
-  flex-shrink: 0;
-  border-radius: 0.5px;
-  background: var(--yts-em-400);
-  transform: translateY(-2px);
+#yt-summarizer-sidebar .yt-sum-panel-cta-copy { min-width: 0; }
+#yt-summarizer-sidebar .yt-sum-panel-cta-note {
+  margin-top: 2px;
+  color: var(--yts-text-dim);
+  font-variant-numeric: tabular-nums;
 }
-#yt-summarizer-sidebar .yt-sum-panel-cta .yt-sum-secondary { margin-top: 14px; }
+#yt-summarizer-sidebar .yt-sum-panel-cta .yt-sum-secondary { flex: none; }
+#yt-summarizer-sidebar #yt-sum-summary-empty { margin-bottom: 4px; }
+/* With no summary, its two (emptied) blocks must not leave a stray rule. */
+#yt-summarizer-sidebar #yt-sum-panel-summary:has(#yt-sum-summary-empty:not([hidden])) .yt-sum-block { display: none; }
 
 #yt-summarizer-sidebar .yt-sum-panel-loading {
   padding: 4px 0;
   color: var(--yts-text-muted);
 }
 
+/* An empty result is not a failure, so it reads as a quiet line, not a red box. */
 #yt-summarizer-sidebar .yt-sum-panel-error {
-  padding: 10px 12px;
-  border-radius: var(--yts-r-sm);
-  background: var(--yts-danger-tint);
-  border: 1px solid var(--yts-danger-edge);
-  font-size: 12.5px;
+  padding: 2px 0;
+  font-size: 13px;
   font-weight: 400;
   line-height: 1.55;
-  color: var(--yts-text-muted);
+  color: var(--yts-text-dim);
 }
 
 /* Shared footnote — it sits after all three panels in the markup, so it
@@ -1017,21 +1016,11 @@
 
 #yt-summarizer-sidebar .yt-sum-state-sub { margin: 6px 0 16px; }
 
-/* Developer honesty: the raw error string gets a sunk mono well. The human
-   sentence is already above it in .yt-sum-state-title. */
+/* Every message is already a human sentence, so it is set as one. */
 #yt-summarizer-sidebar #yt-sum-error-msg {
-  padding: 8px 10px;
-  border-radius: var(--yts-r-sm);
-  background: var(--yts-surface-sunk);
-  border: 1px solid var(--yts-hairline);
-  box-shadow: var(--yts-shadow-sunk);
-  font-family: var(--yts-mono);
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--yts-text-dim);
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 72px;
+  margin: 4px 0 16px;
+  overflow-wrap: anywhere;
+  max-height: 96px;
   overflow: auto;
 }
 #yt-summarizer-sidebar #yt-sum-error-msg:empty { display: none; }
@@ -1039,36 +1028,253 @@
   color: var(--yts-em-200);
 }
 
-/* LIMIT REACHED — gold frames, emerald acts. The card takes a gold hairline
-   along its top edge; the button inside stays emerald, because gold
-   identifies the tier and emerald performs the work. */
-#yt-summarizer-sidebar #yt-sum-upgrade .yt-sum-state {
-  position: relative;
-  padding: 18px 14px 16px;
+/* LIMIT REACHED — flat, no card inside the panel. Gold appears once, on the
+   recommended plan; emerald is what you press. */
+#yt-summarizer-sidebar #yt-sum-upgrade .yt-sum-state { padding: 2px 0 0; }
+#yt-summarizer-sidebar #yt-sum-upgrade .yt-sum-state-title { color: var(--yts-text); }
+#yt-summarizer-sidebar #yt-sum-upgrade-msg {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--yts-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+#yt-summarizer-sidebar #yt-sum-upgrade-msg:empty { display: none; }
+
+/* PLANS — one ruled table, not four cards. Name left, videos and price on
+   fixed tabular columns so the eye compares straight down. */
+#yt-summarizer-sidebar .yt-sum-plans {
+  display: flex;
+  flex-direction: column;
+  margin-top: 16px;
   border-radius: var(--yts-r-md);
   background: var(--yts-surface-1);
-  border: 1px solid var(--yts-hairline);
+  border: 1px solid var(--yts-border);
   box-shadow: inset 0 1px 0 var(--yts-inset-hi);
   overflow: hidden;
 }
-#yt-summarizer-sidebar #yt-sum-upgrade .yt-sum-state::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 12px;
-  right: 12px;
-  height: 1px;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    var(--yts-gold-500) 30%,
-    var(--yts-gold-400) 50%,
-    var(--yts-gold-500) 70%,
-    transparent
-  );
+#yt-summarizer-sidebar .yt-sum-plan {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 76px 66px;
+  align-items: baseline;
+  column-gap: 12px;
+  width: 100%;
+  min-height: 42px;
+  padding: 12px 14px;
+  border-radius: 0;
+  background: transparent;
+  border: 0;
+  color: var(--yts-text);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: background var(--yts-dur-1) var(--yts-ease);
 }
-/* Do NOT gild the sentence. */
-#yt-summarizer-sidebar #yt-sum-upgrade .yt-sum-state-title { color: var(--yts-text); }
+#yt-summarizer-sidebar .yt-sum-plan + .yt-sum-plan { border-top: 1px solid var(--yts-hairline); }
+#yt-summarizer-sidebar .yt-sum-plan:hover:not(:disabled) { background: var(--yts-surface-2); }
+#yt-summarizer-sidebar .yt-sum-plan:hover:not(:disabled) .yt-sum-plan-price { color: var(--yts-em-200); }
+#yt-summarizer-sidebar .yt-sum-plan:focus-visible {
+  outline: none;
+  border-radius: 0;
+  box-shadow: inset 0 0 0 1px var(--yts-em-400);
+}
+#yt-summarizer-sidebar .yt-sum-plan:disabled { cursor: progress; opacity: 0.7; }
+#yt-summarizer-sidebar .yt-sum-plan-name {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#yt-summarizer-sidebar .yt-sum-plan.is-best .yt-sum-plan-name::after {
+  content: "Best value";
+  margin-left: 8px;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  vertical-align: 1px;
+  color: var(--yts-gold-300);
+}
+#yt-summarizer-sidebar .yt-sum-plan-credits {
+  font-size: 12px;
+  line-height: 1.3;
+  text-align: right;
+  color: var(--yts-text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+#yt-summarizer-sidebar .yt-sum-plan-price {
+  font-size: 13px;
+  font-weight: 600;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--yts-text);
+  white-space: nowrap;
+  transition: color var(--yts-dur-1) var(--yts-ease);
+}
+#yt-summarizer-sidebar .yt-sum-plan-price small {
+  display: inline-block;
+  width: 28px;
+  margin-left: 2px;
+  text-align: left;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--yts-text-dim);
+}
+#yt-summarizer-sidebar .yt-sum-plan.is-opening .yt-sum-plan-price { color: var(--yts-text-dim); }
+/* The one row a subscriber sees besides the pack: part of the table. */
+#yt-summarizer-sidebar .yt-sum-plans .yt-sum-manage {
+  width: 100%;
+  height: 42px;
+  justify-content: flex-start;
+  padding: 0 14px;
+  border: 0;
+  border-top: 1px solid var(--yts-hairline);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--yts-em-300);
+}
+#yt-summarizer-sidebar .yt-sum-plans .yt-sum-manage:hover:not(:disabled) {
+  background: var(--yts-surface-2);
+  color: var(--yts-em-200);
+}
+#yt-summarizer-sidebar .yt-sum-plans-note {
+  margin: 10px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--yts-text-dim);
+  cursor: help;
+}
+#yt-summarizer-sidebar .yt-sum-pack {
+  margin: 10px 0 0;
+}
+#yt-summarizer-sidebar .yt-sum-pack-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--yts-text-dim);
+  text-align: left;
+  cursor: pointer;
+  text-underline-offset: 2px;
+}
+#yt-summarizer-sidebar .yt-sum-pack-link:hover:not(:disabled) {
+  color: var(--yts-em-200);
+  text-decoration: underline;
+}
+#yt-summarizer-sidebar .yt-sum-pack-link:focus-visible {
+  outline: none;
+  text-decoration: underline;
+  color: var(--yts-em-200);
+}
+#yt-summarizer-sidebar .yt-sum-pack-link:disabled { cursor: progress; opacity: 0.7; }
+#yt-summarizer-sidebar .yt-sum-plans-error {
+  margin: 10px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--yts-danger);
+}
+#yt-summarizer-sidebar .yt-sum-plans-error[hidden] { display: none !important; }
+#yt-summarizer-sidebar .yt-sum-plans-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 14px;
+}
+/* After a checkout opens, the table gives way to one line until the payment
+   lands, so a slow webhook does not read as "pay again". Once the wait runs
+   out (is-stalled) the table returns under "Not confirmed yet". */
+#yt-summarizer-sidebar #yt-sum-upgrade.is-confirming #yt-sum-upgrade-title,
+#yt-summarizer-sidebar #yt-sum-upgrade.is-confirming #yt-sum-upgrade-msg,
+#yt-summarizer-sidebar #yt-sum-upgrade.is-confirming:not(.is-stalled) .yt-sum-plans,
+#yt-summarizer-sidebar #yt-sum-upgrade.is-confirming:not(.is-stalled) .yt-sum-plans-error,
+#yt-summarizer-sidebar #yt-sum-upgrade.is-confirming:not(.is-stalled) .yt-sum-plans-note { display: none; }
+#yt-summarizer-sidebar .yt-sum-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+#yt-summarizer-sidebar .yt-sum-confirm .yt-sum-loading-text {
+  font-size: 12.5px;
+  color: var(--yts-text-muted);
+}
+#yt-summarizer-sidebar .yt-sum-confirm .yt-sum-secondary { flex-shrink: 0; }
+#yt-summarizer-sidebar .yt-sum-confirm.is-stalled .yt-sum-pulse { display: none; }
+#yt-summarizer-sidebar #yt-sum-plans-back { padding: 0; height: auto; }
+#yt-summarizer-sidebar #yt-sum-plans-back:hover:not(:disabled) { background: none; border-color: transparent; }
+
+/* "Get more" sits inside the cost line, so it reads as part of it. */
+#yt-summarizer-sidebar .yt-sum-more {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  color: var(--yts-em-300);
+  cursor: pointer;
+}
+#yt-summarizer-sidebar .yt-sum-more:hover { color: var(--yts-em-200); }
+#yt-summarizer-sidebar .yt-sum-more:focus-visible { outline: none; box-shadow: var(--yts-focus-ring); border-radius: 2px; }
+
+#yt-summarizer-sidebar .yt-sum-loading-note {
+  margin: 6px 0 0 14px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--yts-text-dim);
+}
+#yt-summarizer-sidebar .yt-sum-loading-note[hidden],
+#yt-summarizer-sidebar .yt-sum-nudge[hidden] { display: none !important; }
+
+/* After the last free video: one quiet row under the result, never a modal. */
+#yt-summarizer-sidebar .yt-sum-nudge {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 18px 0 0;
+  padding: 8px 8px 8px 12px;
+  border-radius: var(--yts-r-md);
+  background: var(--yts-surface-1);
+  border: 1px solid var(--yts-border);
+  box-shadow: inset 0 1px 0 var(--yts-inset-hi);
+}
+#yt-summarizer-sidebar .yt-sum-nudge-text {
+  margin: 0;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--yts-text);
+  font-variant-numeric: tabular-nums;
+}
+#yt-summarizer-sidebar .yt-sum-nudge .yt-sum-secondary {
+  flex: none;
+  height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+  color: var(--yts-em-200);
+}
+
+#yt-summarizer-sidebar .yt-sum-have-key {
+  padding: 0;
+  height: auto;
+  color: var(--yts-text-muted);
+  text-decoration: underline;
+  text-decoration-color: var(--yts-border-strong);
+  text-underline-offset: 3px;
+}
+#yt-summarizer-sidebar .yt-sum-have-key:hover:not(:disabled) {
+  background: none;
+  border-color: transparent;
+  color: var(--yts-em-200);
+}
 
 /* NO KEY — the one available action gets the active signal. */
 #yt-summarizer-sidebar #yt-sum-open-settings {
@@ -1235,16 +1441,15 @@
   justify-content: center;
   gap: 7px;
   width: 100%;
-  margin-top: 8px;
+  min-width: 0;
+  white-space: nowrap;
 }
 
 #yt-summarizer-sidebar .yt-sum-save svg { opacity: 0.75; }
 
-#yt-summarizer-sidebar .yt-sum-save.is-saved {
-  color: var(--yts-em-200);
-  border-color: var(--yts-em-edge);
-  background: var(--yts-em-tint);
-}
+/* Saved is a state, not a second call to action: the mark fills, the
+   button keeps its ground so the primary stays the only emerald slab. */
+#yt-summarizer-sidebar .yt-sum-save.is-saved { color: var(--yts-em-200); }
 
 #yt-summarizer-sidebar .yt-sum-save.is-saved svg {
   opacity: 1;
@@ -1337,9 +1542,6 @@
   letter-spacing: 0.01em;
   color: var(--yts-text);
 }
-
-/* The idle view leads with the copy now that the logo sits in the header. */
-#yt-summarizer-sidebar .yt-sum-hero { padding-top: 4px; }
 
 /* ── Overflow containment ─────────────────────────────────────────────────── */
 /* A flex item will not shrink below its content's intrinsic width unless it is

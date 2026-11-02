@@ -6,12 +6,28 @@ workers_dev = true
 [vars]
 # Comma-separated extension IDs permitted to call this Worker.
 ALLOWED_EXTENSION_IDS = "<dev-extension-id>"
-# Circuit breaker: refuse new Gemini calls past this many in a UTC day.
+# Circuit breakers: refuse new Gemini calls past these many in a UTC day.
+# Free and paid calls have separate budgets so free-tier abuse cannot lock
+# paying customers out.
 DAILY_CALL_CAP = "2000"
+DAILY_PAID_CAP = "6000"
+# Dodo Payments. Not secrets — the API key is (wrangler secret put DODO_API_KEY).
+# A license key is only honoured if Dodo says it belongs to this business and
+# to one of our products, so keys sold by other Dodo merchants are rejected.
+DODO_BUSINESS_ID = "<bus_...>"
+DODO_MODE = "test"
+# The "Video credits" credit type every plan grants, and plan=product pairs.
+# Live mode has different ids: switch all three together.
+DODO_CREDIT_ID = "<cde_...>"
+DODO_PRODUCTS = "starter=<pdt_...>,standard=<pdt_...>,pro=<pdt_...>,pack=<pdt_...>"
+CHECKOUT_RETURN_URL = "https://rough-cut.in/thanks"
 
 # Secrets (never in this file):
 #   wrangler secret put GEMINI_API_KEY
 #   wrangler secret put IP_SALT
+#   wrangler secret put ADMIN_TOKEN
+#   wrangler secret put DODO_API_KEY
+#   wrangler secret put DODO_WEBHOOK_SECRET
 
 # Edge throttle. The Origin allowlist above is a CORS control, not
 # authentication, so this is the only thing that bounds an unauthenticated
@@ -21,6 +37,10 @@ name = "RATE_LIMITER"
 type = "ratelimit"
 namespace_id = "1001"
 simple = { limit = 30, period = 60 }
+
+# Retries refunds Dodo did not accept at the time, and prunes stale rows.
+[triggers]
+crons = ["*/10 * * * *"]
 
 [[kv_namespaces]]
 binding = "CACHE"

@@ -1,3 +1,6 @@
+import * as dodo from './dodo.js';
+import { DASHBOARD_HTML } from './dashboard.js';
+
 const MODEL = 'gemini-3.7-flash';
 
 // Google sheds load per model: in testing 3.6 and 3.8 were both returning
@@ -5,9 +8,14 @@ const MODEL = 'gemini-3.7-flash';
 // across all three, so falling through costs nothing and keeps the product up.
 const MODEL_CHAIN = ['gemini-3.7-flash', 'gemini-3.8-flash', 'gemini-3.6-flash'];
 const CAPACITY_STATUSES = new Set([429, 503]);
-const CACHE_VERSION = 'v2';
-const FREE_PER_MONTH = 5;
-const IP_PER_MONTH = FREE_PER_MONTH * 6;
+const CACHE_VERSION = 'v3';
+
+// Credits are the unit people buy. One credit covers a video up to 15
+// minutes; anything longer costs two. Free users get a few each month.
+const FREE_CREDITS = 3;
+const IP_CREDITS = FREE_CREDITS * 6;
+const LONG_VIDEO_SECONDS = 900;
+const creditsFor = (sec) => (Number.isFinite(sec) && sec > LONG_VIDEO_SECONDS ? 2 : 1);
 
 // Every other limit here counts calls, but a call's cost scales with the length
 // of an attacker-chosen video. Analysing a bounded window at low media
@@ -23,17 +31,38 @@ const INFLIGHT_TTL = 180;
 const WAIT_TOTAL_MS = 30000;
 const WAIT_STEP_MS = 1500;
 
+// How long after an analysis is written the index is still worth consulting.
+// Comfortably longer than cache propagation ever takes, short enough that a
+// payload which has since expired reads as a miss instead of a 30s wait.
+const ANALYSIS_FRESH_MS = 10 * 60 * 1000;
+
 const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
-// Frames sampled per second. Audio is tokenized separately and is fixed, so
-// this is the only lever on the per-video cost that does not drop the speech.
-const VIDEO_FPS = 1;
+// Frames sampled per second. At 0.2 (one frame every 5 seconds) chapters and
+// clips matched the 1 fps output to within a second or two on every test
+// video, including a visual editing tutorial, for 42% of the input tokens.
+const VIDEO_FPS = 0.2;
+
+// Gemini bills audio at a fixed rate per second, so the audio token count in
+// the response is the length of video it actually watched. That, not the
+// length the extension claims, decides how many credits a video costs.
+const AUDIO_TOKENS_PER_SEC = 25;
+// Frames at low media resolution; used when a response itemises no audio.
+const TOKENS_PER_FRAME = 66;
+
+// Gemini Flash list prices, USD per million tokens, for the cost dashboard.
+const priceOn = (day) => (day < '2027-01-01' ? { in: 0.75, out: 3.75 } : { in: 1.5, out: 7.5 });
 
 // Admin-only: lets the measurement endpoints compare models without a deploy.
 const TEST_MODELS = new Set(['gemini-3.6-flash', 'gemini-3.7-flash', 'gemini-3.8-flash']);
 const pickModel = (m) => (TEST_MODELS.has(m) ? m : null);
 
+// Timestamps are asked for as MM:SS text. Asked for plain seconds, the model
+// sometimes wrote clock digits as a number — 9:23 came back as 923 — which put
+// chapters minutes past the end of a 9-minute video.
 const ANALYSIS_PROMPT = `Watch this video and analyze it. Return one JSON object containing all of the following.
+
+All timestamps are MM:SS text measured from the start of the video, for example "04:05" for 4 minutes 5 seconds. Never go past the end of the video.
 
 SUMMARY
 - takeaways: 3-5 key points, each under 20 words
@@ -41,10 +70,10 @@ SUMMARY
 - videoType: one of tutorial, lecture, interview, news, entertainment, other
 
 CHAPTERS
-- chapters: 4-8 sections covering the whole video, in order, without overlaps. Each has startSec and endSec in seconds from the start, a title of 3-6 words naming what the section covers, and detail: one sentence on what is actually said or shown.
+- chapters: 4-8 sections covering the whole video, in order, without overlaps. Each has start and end timestamps, a title of 3-6 words naming what the section covers, and detail: one sentence on what is actually said or shown.
 
 CLIPS
-- clips: moments that would work as standalone short-form clips for TikTok, Reels or YouTube Shorts, best first. Each has startSec and endSec (aim for 20-60 seconds), hook (the opening line of the clip, under 12 words — the words that open it, not a description of it), caption (under 150 characters, no hashtags), why (one sentence on why it works standalone), and score (0-100 confidence it would perform).
+- clips: moments that would work as standalone short-form clips for TikTok, Reels or YouTube Shorts, best first. Each has start and end timestamps (aim for 20-60 seconds), hook (the opening line of the clip, under 12 words — the words that open it, not a description of it), caption (under 150 characters, no hashtags), why (one sentence on why it works standalone), and score (0-100 confidence it would perform).
   Hold a real bar. Two strong clips beat five mediocre ones, and an empty array is the right answer when nothing genuinely stands alone. Only include a clip that makes sense to someone who has not seen the rest of the video, and score honestly rather than generously.`;
 
 const TIMED = (props, required) => ({
@@ -59,25 +88,31 @@ const ANALYSIS_SCHEMA = {
     fullSummary: { type: 'string' },
     videoType: { type: 'string' },
     chapters: TIMED(
-      { startSec: { type: 'number' }, endSec: { type: 'number' }, title: { type: 'string' }, detail: { type: 'string' } },
-      ['startSec', 'endSec', 'title', 'detail']),
+      { start: { type: 'string' }, end: { type: 'string' }, title: { type: 'string' }, detail: { type: 'string' } },
+      ['start', 'end', 'title', 'detail']),
     clips: TIMED(
-      { startSec: { type: 'number' }, endSec: { type: 'number' }, hook: { type: 'string' },
+      { start: { type: 'string' }, end: { type: 'string' }, hook: { type: 'string' },
         caption: { type: 'string' }, why: { type: 'string' }, score: { type: 'number' } },
-      ['startSec', 'endSec', 'hook', 'caption', 'why', 'score']),
+      ['start', 'end', 'hook', 'caption', 'why', 'score']),
   },
   required: ['takeaways', 'fullSummary', 'videoType', 'chapters', 'clips'],
 };
 
-// The three feature routes are views over one analysis: whichever is asked for
-// first pays for the video once, and the other two are then cache hits.
-const KIND_BY_PATH = {
-  '/v1/analyze': 'analyze',
-  '/v1/summarize': 'analyze',
-  '/v1/chapters': 'analyze',
-  '/v1/clips': 'analyze',
-  '/v1/synthesize': 'synthesize',
-};
+// The feature routes are views over one analysis: whichever is asked for
+// first pays for the video once, and the others are then cache hits.
+const ANALYZE_PATHS = new Set(['/v1/analyze', '/v1/summarize', '/v1/chapters', '/v1/clips']);
+const APP_PATHS = new Set([...ANALYZE_PATHS, '/v1/synthesize', '/v1/account', '/v1/checkout', '/v1/portal', '/v1/license']);
+const ADMIN_PATHS = new Set(['/admin', '/admin/stats', '/admin/count', '/admin/trial', '/admin/dodo-check', '/admin/dodo-lookup']);
+
+const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.round(s) % 60).padStart(2, '0')}`;
+
+// Accepts "MM:SS", "H:MM:SS" or a bare number of seconds.
+function toSec(v) {
+  if (typeof v === 'number') return v;
+  const m = /^\s*(?:(\d+):)?(\d{1,3}):(\d{1,2})\s*$/.exec(String(v));
+  if (!m || Number(m[3]) >= 60) return NaN;
+  return Number(m[1] || 0) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+}
 
 function hotspotSpans(raw) {
   if (!Array.isArray(raw)) return [];
@@ -93,7 +128,7 @@ function hotspotSpans(raw) {
 
 function hotspotLine(spans) {
   if (!spans.length) return '';
-  return `\n\nViewers rewatch these moments most (seconds): ${spans.map(([a, b]) => `${a}-${b}`).join(', ')}.\nTreat them as evidence of what lands. Do not force a clip around one that has no self-contained idea.`;
+  return `\n\nViewers rewatch these moments most: ${spans.map(([a, b]) => `${mmss(a)}-${mmss(b)}`).join(', ')}.\nTreat them as evidence of what lands. Do not force a clip around one that has no self-contained idea.`;
 }
 
 const overlaps = (clip, spans) =>
@@ -107,45 +142,18 @@ export default {
 
     const url = new URL(request.url);
 
-    if (url.pathname === '/admin' || url.pathname === '/admin/stats' || url.pathname === '/admin/count' || url.pathname === '/admin/trial') {
-      if (request.method !== 'GET') return new Response('Method not allowed', { status: 405 });
-      const token = env.ADMIN_TOKEN;
-      // No secret configured means no admin surface at all, rather than an open one.
-      if (!token || url.searchParams.get('k') !== token) {
-        return new Response('Not found', { status: 404 });
-      }
-      if (url.pathname === '/admin/trial') {
-        const v = url.searchParams.get('v') || '';
-        const fps = Number(url.searchParams.get('fps')) || VIDEO_FPS;
-        if (!VIDEO_ID_RE.test(v)) return new Response('bad v', { status: 400 });
-        const meter = {};
-        const started = Date.now();
-        try {
-          const result = await callGemini(`https://www.youtube.com/watch?v=${v}`, env.GEMINI_API_KEY,
-            'analyze', '', [], meter, fps, pickModel(url.searchParams.get('model')));
-          return new Response(JSON.stringify({ videoId: v, fps, model: pickModel(url.searchParams.get('model')), ms: Date.now() - started, usage: meter, result }),
-            { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
-        } catch (err) {
-          return new Response(JSON.stringify({ videoId: v, fps, error: err.message, usage: meter }),
-            { status: 502, headers: { 'content-type': 'application/json' } });
-        }
-      }
-      if (url.pathname === '/admin/count') {
-        const v = url.searchParams.get('v') || '';
-        const end = Math.min(MAX_VIDEO_SECONDS, Math.max(1, Number(url.searchParams.get('end')) || MAX_VIDEO_SECONDS));
-        if (!VIDEO_ID_RE.test(v)) return new Response('bad v', { status: 400 });
-        return new Response(JSON.stringify({ videoId: v, endSec: end, ...(await countVideoTokens(v, end, env.GEMINI_API_KEY, Number(url.searchParams.get('fps')) || null, pickModel(url.searchParams.get('model')))) }),
-          { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
-      }
-      return url.pathname === '/admin'
-        ? new Response(DASHBOARD_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
-        : await statsJson(env);
+    // Server-to-server from Dodo, so it has no extension origin. The signature
+    // is its authentication.
+    if (url.pathname === '/v1/dodo/webhook') {
+      if (request.method !== 'POST') return new Response('Method not allowed', { status: 405 });
+      return handleWebhook(request, env);
     }
 
-    if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405, origin, env);
+    if (ADMIN_PATHS.has(url.pathname)) return handleAdmin(request, env, url);
 
-    const kind = KIND_BY_PATH[url.pathname];
-    if (!kind) return json({ error: 'NOT_FOUND' }, 404, origin, env);
+    if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405, origin, env);
+    if (!APP_PATHS.has(url.pathname)) return json({ error: 'NOT_FOUND' }, 404, origin, env);
+
     // Origin is a CORS control, not authentication: it stops a malicious page
     // driving a victim's browser here, but any non-browser client sets it at
     // will. Everything past this point assumes the caller is unauthenticated.
@@ -157,28 +165,278 @@ export default {
     // hand every such caller a shared, unbounded allowance.
     if (!clientIp) return json({ error: 'MISSING_CLIENT_IP' }, 400, origin, env);
 
-    if (!await underEdgeLimit(env, clientIp)) {
-      return json({ error: 'RATE_LIMITED' }, 429, origin, env, { 'Retry-After': '60' });
+    // Keyed on the network, not the address: one IPv6 household holds a whole
+    // /64 and could otherwise step past the throttle address by address.
+    if (!await underEdgeLimit(env, ipBucket(clientIp))) {
+      return json({ error: 'RATE_LIMITED', charged: 0 }, 429, origin, env, { 'Retry-After': '60' });
+    }
+
+    const body = await request.json().catch(() => null);
+    if (!body) return json({ error: 'BAD_REQUEST' }, 400, origin, env);
+    const { installId } = body;
+    if (typeof installId !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(installId)) {
+      return json({ error: 'BAD_INSTALL_ID' }, 400, origin, env);
     }
 
     try {
-      // Placed after the origin check, the client-IP requirement and the edge
-      // throttle — every path that spends a model call must clear all three.
-      return kind === 'synthesize'
-        ? await handleSynthesize(request, env, origin, clientIp)
-        : await handleSummarize(request, env, ctx, origin, clientIp, kind);
+      const who = await identify(env, installId, clientIp);
+      switch (url.pathname) {
+        case '/v1/synthesize': return await handleSynthesize(body, env, origin, who);
+        case '/v1/account':    return json(await accountSummary(env, who, { full: true }), 200, origin, env);
+        case '/v1/checkout':   return await handleCheckout(body, env, origin, who);
+        case '/v1/portal':     return await handlePortal(env, origin, who);
+        case '/v1/license':    return await handleLicense(body, env, origin, who);
+        default:               return await handleAnalyze(body, env, ctx, origin, who);
+      }
     } catch (err) {
-      console.error(kind + ' failed', err && err.message);
-      return upstreamResponse(err, origin, env);
+      // Only reached before any charge: every handler that takes credits
+      // catches its own failures and gives them back first.
+      console.error(url.pathname + ' failed', err && err.message);
+      return errorResponse(err, origin, env, { charged: 0 });
     }
+  },
+
+  // Retries refunds Dodo did not accept at the time, and clears out rows
+  // that no longer mean anything.
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(maintenance(env).catch(e => console.error('maintenance failed', e && e.message)));
   },
 };
 
-async function handleSummarize(request, env, ctx, origin, clientIp, kind) {
-  const body = await request.json().catch(() => null);
-  if (!body) return json({ error: 'BAD_REQUEST' }, 400, origin, env);
+// ── Identity and credits ─────────────────────────────────────────────────────
 
-  const { videoId, installId } = body;
+const REFUND_REASON = 'Roughcut: returned unused credits';
+
+// A claim older than this belongs to a request that died mid-way (a Worker
+// timeout), and the video can be claimed again.
+const CLAIM_TTL_MS = 4 * 60 * 1000;
+
+// A video Google billed us for without producing a usable answer is refused
+// for a while before anyone is charged for it again. Without this, a video
+// the model always declines is a loop: charge, fail, refund, repeat.
+const FAIL_TTL = 6 * 60 * 60;
+
+// The raw install id can now spend credits someone paid for, so it is never
+// stored. Everything keys on a salted hash of it.
+async function identify(env, installId, clientIp) {
+  const install = await digest(env, 'install', installId);
+  const link = await env.DB.prepare('SELECT customer_id FROM links WHERE install = ?').bind(install).first();
+  return {
+    install,
+    customer: link ? link.customer_id : null,
+    ipKey: `ip:${await hashIp(clientIp, env)}`,
+  };
+}
+
+const freeKey = (who) => `free:${who.install}`;
+const ownerOf = (who) => who.customer || who.install;
+
+// Free credits go first because they expire at the end of the month and paid
+// ones do not. A video is never split across the two.
+async function charge(env, who, n, reqId, meta) {
+  const used = await reserve(env, freeKey(who), FREE_CREDITS, n);
+  if (used !== null) {
+    let ipOk;
+    try {
+      ipOk = await reserve(env, who.ipKey, IP_CREDITS, n) !== null;
+    } catch (err) {
+      await release([() => refund(env, freeKey(who), n)]);
+      throw err;
+    }
+    if (ipOk) return { source: 'free', n };
+    await refund(env, freeKey(who), n);
+    // Deliberately not LIMIT_REACHED: this caller's own quota is untouched,
+    // they just share an egress IP with heavy neighbours. Reporting it as a
+    // spent free tier shows a first-time user on office NAT a paywall.
+    if (!who.customer) return { error: 'RATE_LIMITED_NETWORK' };
+  }
+  if (!who.customer) return { error: 'LIMIT_REACHED' };
+
+  const r = await dodo.debit(env, who.customer, n, `debit:${reqId}`, meta);
+  if (r.ok) {
+    if (r.balance !== null) await rememberBalance(env, who.customer, r.balance).catch(() => {});
+    return { source: 'paid', n, balance: r.balance };
+  }
+  return { error: r.reason === 'insufficient' ? 'NO_CREDITS' : 'BILLING_UNAVAILABLE' };
+}
+
+// Gives credits back. A paid refund Dodo does not accept right now is queued
+// and retried by the cron trigger with the same idempotency key, so it lands
+// exactly once however many attempts it takes.
+async function uncharge(env, who, c, n, reqId, tag) {
+  if (!c || n <= 0) return;
+  if (c.source === 'free') {
+    await release([() => refund(env, freeKey(who), n), () => refund(env, who.ipKey, n)]);
+    return;
+  }
+  const key = `${tag}:${reqId}`;
+  const r = await dodo.credit(env, who.customer, n, key, REFUND_REASON);
+  if (r.ok) {
+    if (r.balance !== null) await rememberBalance(env, who.customer, r.balance).catch(() => {});
+    return;
+  }
+  await env.DB.prepare(
+    'INSERT OR IGNORE INTO pending_refunds (key, customer_id, amount, created_at) VALUES (?1, ?2, ?3, ?4)'
+  ).bind(key, who.customer, n, Date.now()).run()
+    .catch(e => console.error('refund queue failed', key, e && e.message));
+}
+
+// The extension's duration decides the up-front charge; what Gemini actually
+// watched decides the final one. A short claim for a long video pays the
+// difference afterwards, as far as the balance allows. Never throws: the
+// answer has already been paid for by then and must still be delivered.
+async function settle(env, who, c, actual, reqId) {
+  if (!c || actual === c.n) return c;
+  try {
+    if (actual < c.n) {
+      await uncharge(env, who, c, c.n - actual, reqId, 'adjust');
+      return { ...c, n: actual, balance: null };
+    }
+    const extra = actual - c.n;
+    if (c.source === 'free') {
+      if (await reserve(env, freeKey(who), FREE_CREDITS, extra) === null) return c;
+      await reserve(env, who.ipKey, IP_CREDITS, extra);
+      return { ...c, n: actual };
+    }
+    const r = await dodo.debit(env, who.customer, extra, `extra:${reqId}`, null);
+    if (!r.ok) return c;
+    if (r.balance !== null) await rememberBalance(env, who.customer, r.balance).catch(() => {});
+    return { ...c, n: actual, balance: r.balance };
+  } catch (err) {
+    console.error('settle failed', err && err.message);
+    return c;
+  }
+}
+
+async function rememberBalance(env, customer, n) {
+  if (!customer || !Number.isFinite(n)) return;
+  await env.DB.prepare(
+    `INSERT INTO balances (customer_id, balance, updated_at) VALUES (?1, ?2, ?3)
+     ON CONFLICT(customer_id) DO UPDATE SET balance = ?2, updated_at = ?3`
+  ).bind(customer, n, Date.now()).run();
+}
+
+// Served from our own copy when it is under a minute old. A stale figure
+// beats "unknown" when Dodo cannot be reached.
+async function readBalance(env, customer) {
+  const row = await env.DB.prepare('SELECT balance, updated_at FROM balances WHERE customer_id = ?')
+    .bind(customer).first();
+  if (row && Date.now() - row.updated_at < 60000) return row.balance;
+  const n = await dodo.balance(env, customer);
+  if (n !== null) {
+    await rememberBalance(env, customer, n).catch(() => {});
+    return n;
+  }
+  return row ? row.balance : null;
+}
+
+async function accountSummary(env, who, { full = false, paid } = {}) {
+  const row = await env.DB.prepare('SELECT count FROM usage WHERE key = ?')
+    .bind(`${freeKey(who)}:${monthKey()}`).first();
+  const out = {
+    free: Math.max(0, FREE_CREDITS - (row ? row.count : 0)),
+    freeLimit: FREE_CREDITS,
+    resetsOn: nextMonthStart(),
+    linked: Boolean(who.customer),
+    // null means "unchanged or unknown": the extension keeps its last figure
+    // rather than flashing a zero at someone who has credits.
+    paid: paid === undefined ? null : paid,
+  };
+  if (who.customer && full && paid === undefined) out.paid = await readBalance(env, who.customer);
+  // A checkout Dodo reported as failed in the last half hour, so the
+  // extension can say "didn't go through" instead of waiting on a payment
+  // that is never coming. A later success clears it (see linkFromPayment).
+  const last = await env.DB.prepare('SELECT failed_at FROM checkouts WHERE install = ? ORDER BY created_at DESC LIMIT 1')
+    .bind(who.install).first();
+  if (last && last.failed_at && Date.now() - last.failed_at < CHECKOUT_REUSE_MS) out.checkout = 'failed';
+  if (full && who.customer) {
+    const cust = await env.DB.prepare('SELECT plan, status, renews_at FROM customers WHERE customer_id = ?')
+      .bind(who.customer).first();
+    out.plan = cust ? cust.plan : null;
+    out.status = cust ? cust.status : null;
+    out.renewsAt = cust ? cust.renews_at : null;
+  }
+  return out;
+}
+
+// After a charge the balance is usually known from Dodo's own reply, so the
+// extension can update without a second round trip. Never throws: it only
+// decorates a response that has to go out regardless.
+async function chargedAccount(env, who, c) {
+  try {
+    if (c && c.source === 'paid') {
+      const paid = c.balance === null || c.balance === undefined ? await readBalance(env, who.customer) : c.balance;
+      return await accountSummary(env, who, { paid });
+    }
+    return await accountSummary(env, who);
+  } catch (err) {
+    console.error('account summary failed', err && err.message);
+    return null;
+  }
+}
+
+// 'owned' (paid for already), 'pending' (another request from the same person
+// is paying for it right now) or null.
+async function ownership(env, who, videoId) {
+  const owners = [who.install, who.customer].filter(Boolean);
+  const { results } = await env.DB.prepare(
+    `SELECT pending, created_at FROM unlocks WHERE video_id = ?1 AND owner IN (${owners.map((_, i) => `?${i + 2}`).join(',')})`
+  ).bind(videoId, ...owners).all();
+  const rows = results || [];
+  if (rows.some(r => !r.pending)) return 'owned';
+  if (rows.some(r => r.pending && Date.now() - r.created_at < CLAIM_TTL_MS)) return 'pending';
+  return null;
+}
+
+// Claims the video for this person before any money moves. Exactly one of
+// several overlapping requests wins the claim and pays; the others wait for
+// its result instead of paying again.
+async function claim(env, who, videoId) {
+  const now = Date.now();
+  const row = await env.DB.prepare(
+    `INSERT INTO unlocks (owner, video_id, credits, created_at, pending) VALUES (?1, ?2, 0, ?3, 1)
+     ON CONFLICT(owner, video_id) DO UPDATE SET created_at = ?3
+     WHERE unlocks.pending = 1 AND unlocks.created_at < ?4
+     RETURNING owner`
+  ).bind(ownerOf(who), videoId, now, now - CLAIM_TTL_MS).first();
+  return Boolean(row);
+}
+
+async function finishClaim(env, who, videoId, credits) {
+  await env.DB.prepare('UPDATE unlocks SET pending = 0, credits = ?3, created_at = ?4 WHERE owner = ?1 AND video_id = ?2')
+    .bind(ownerOf(who), videoId, credits, Date.now()).run();
+}
+
+async function dropClaim(env, who, videoId) {
+  await env.DB.prepare('DELETE FROM unlocks WHERE owner = ?1 AND video_id = ?2 AND pending = 1')
+    .bind(ownerOf(who), videoId).run();
+}
+
+async function recordCredits(env, c) {
+  if (!c || !c.n) return;
+  const col = c.source === 'paid' ? 'paid_credits' : 'free_credits';
+  await env.DB.prepare(
+    `INSERT INTO daily_spend (day, calls, ${col}) VALUES (?1, 0, ?2)
+     ON CONFLICT(day) DO UPDATE SET ${col} = ${col} + ?2`
+  ).bind(dayKey(), c.n).run();
+}
+
+const chargeStatus = (code) =>
+  code === 'BILLING_UNAVAILABLE' ? 503 : code === 'RATE_LIMITED_NETWORK' ? 429 : 402;
+
+// Length of video Gemini actually watched, from its own token counts. Audio
+// is billed at a fixed rate per second; frames at a fixed rate per frame.
+function watchedSeconds(meter, fps = VIDEO_FPS) {
+  if (!meter) return null;
+  if (meter.audioTokens) return meter.audioTokens / AUDIO_TOKENS_PER_SEC;
+  if (meter.videoTokens && fps) return meter.videoTokens / (TOKENS_PER_FRAME * fps);
+  return null;
+}
+
+// ── Analysis ─────────────────────────────────────────────────────────────────
+
+async function handleAnalyze(body, env, ctx, origin, who) {
+  const { videoId } = body;
 
   // The client never supplies the URL we fetch. It supplies an ID we validate,
   // and we build the URL ourselves — otherwise this endpoint becomes a way to
@@ -186,145 +444,214 @@ async function handleSummarize(request, env, ctx, origin, clientIp, kind) {
   if (typeof videoId !== 'string' || !VIDEO_ID_RE.test(videoId)) {
     return json({ error: 'BAD_VIDEO_ID' }, 400, origin, env);
   }
-  if (typeof installId !== 'string' || installId.length < 16 || installId.length > 64) {
-    return json({ error: 'BAD_INSTALL_ID' }, 400, origin, env);
-  }
+  const hint = Number(body.durationSec);
+  const hintSec = Number.isFinite(hint) && hint > 0 ? Math.min(hint, 86400) : null;
 
-  const videoUrl = `https://www.youtube.com/watch?v=${videoId}`;
   // Replay data is public and identical for every viewer of a video, so
   // whichever request arrives first supplies it and the result is shared.
   const spans = hotspotSpans(body.hotspots);
-  const extra = hotspotLine(spans);
-  const cacheKey = `${kind}:${CACHE_VERSION}:${MODEL}:f${VIDEO_FPS}:${videoId}`;
+  const cacheKey = `analyze:${CACHE_VERSION}:${MODEL}:f${VIDEO_FPS}:${videoId}`;
   const inflightKey = `inflight:${cacheKey}`;
+  const failKey = `fail:${cacheKey}`;
 
-  // Cache hits cost us nothing, so they are free and never touch quota. They
-  // also do no database work, so flooding this path is not itself a bill.
-  const cached = await env.CACHE.get(cacheKey, 'json');
-  if (cached) {
+  const [cached, owned, failed] = await Promise.all([
+    env.CACHE.get(cacheKey, 'json'),
+    ownership(env, who, videoId),
+    env.CACHE.get(failKey),
+  ]);
+
+  // A video someone already paid for costs nothing to reopen.
+  if (owned === 'owned' && cached) {
     ctx.waitUntil(bumpHit(env).catch(e => console.error('hit counter failed', e && e.message)));
-    return json({ ...cached, fromCache: true }, 200, origin, env);
+    return json({ ...cached, fromCache: true, charged: 0, account: await chargedAccount(env, who, null) }, 200, origin, env);
   }
+  if (owned === 'pending') return joinPending(env, who, cacheKey, origin);
+  if (failed && !cached) {
+    return json({ error: failed, charged: 0, account: await chargedAccount(env, who, null) }, 502, origin, env);
+  }
+
+  // A cached video still costs credits: the price is per video, whether or
+  // not someone else happened to open it first.
+  const reqId = crypto.randomUUID();
+  let c = null;
+  if (owned !== 'owned') {
+    if (!await claim(env, who, videoId)) return joinPending(env, who, cacheKey, origin);
+    const needed = cached && cached.credits ? cached.credits : creditsFor(hintSec);
+    try {
+      c = await charge(env, who, needed, reqId, { video: videoId });
+    } catch (err) {
+      await release([() => dropClaim(env, who, videoId)]);
+      throw err;
+    }
+    if (c.error) {
+      await release([() => dropClaim(env, who, videoId)]);
+      return json({ error: c.error, needed, charged: 0, account: await accountSummary(env, who, { full: true }) },
+        chargeStatus(c.error), origin, env);
+    }
+  }
+
+  // From here every exit either delivers the answer or gives the credit back.
+  let outcome;
+  try {
+    outcome = await produce(env, ctx, {
+      videoId, cacheKey, inflightKey, failKey, spans, hintSec, cached,
+      pool: c ? c.source : (who.customer ? 'paid' : 'free'),
+    });
+  } catch (err) {
+    if (c) {
+      await uncharge(env, who, c, c.n, reqId, 'refund');
+      await release([() => dropClaim(env, who, videoId)]);
+    }
+    console.error('analyze failed', videoId, err && err.message);
+    return errorResponse(err, origin, env, { charged: 0, account: await chargedAccount(env, who, null) });
+  }
+
+  const credits = outcome.stored.credits || creditsFor(hintSec);
+  const final = await settle(env, who, c, credits, reqId);
+  ctx.waitUntil(Promise.all([
+    c ? finishClaim(env, who, videoId, final.n) : null,
+    recordCredits(env, final),
+    outcome.fromCache ? bumpHit(env) : null,
+  ]).catch(e => console.error('result bookkeeping failed', e && e.message)));
+
+  return json({
+    ...outcome.stored,
+    fromCache: outcome.fromCache,
+    charged: final ? final.n : 0,
+    account: await chargedAccount(env, who, final),
+  }, 200, origin, env);
+}
+
+// Returns { stored, fromCache } or throws. Shared by first-time and repeat
+// requests; knows nothing about who is paying.
+async function produce(env, ctx, o) {
+  if (o.cached) return { stored: o.cached, fromCache: true };
 
   // Single-flight. Without it, every concurrent viewer of one newly-popular
-  // video is a separate paid call for the same summary, which is the opposite
-  // of the shared-cache economics. KV is eventually consistent, so this narrows
-  // the herd rather than eliminating it; the quota reservations below are what
-  // actually bound the damage.
-  if (await env.CACHE.get(inflightKey)) {
-    const settled = await waitForCache(env, cacheKey);
-    if (settled) return json({ ...settled, fromCache: true }, 200, origin, env);
-    return json({ error: 'IN_PROGRESS' }, 503, origin, env, { 'Retry-After': '20' });
+  // video is a separate Gemini call for the same analysis. KV is eventually
+  // consistent, so this narrows the herd rather than eliminating it.
+  if (await env.CACHE.get(o.inflightKey)) {
+    const settled = await waitForCache(env, o.cacheKey);
+    if (settled) return { stored: settled, fromCache: true };
+    throw upstreamError('IN_PROGRESS', false);
   }
-  await env.CACHE.put(inflightKey, '1', { expirationTtl: INFLIGHT_TTL });
+  // The cache said nothing and nobody is mid-flight, but cache reads are
+  // eventually consistent: a request arriving just behind the one that
+  // produced this video sees exactly that, and would pay for an answer that
+  // already exists. The index is strongly consistent, so it decides whether
+  // the answer exists and the cache only has to catch up.
+  if (await analysisRecorded(env, o.cacheKey)) {
+    const settled = await waitForCache(env, o.cacheKey);
+    if (settled) return { stored: settled, fromCache: true };
+    // Recorded but still unreadable: analysing again costs a cent, and
+    // refusing costs the person in front of us their video.
+    console.error('analysis recorded but payload unreadable', o.cacheKey);
+  }
+
+  // KV allows one write per key per second; losing that race only means a
+  // duplicate call, so it must not fail the request.
+  await env.CACHE.put(o.inflightKey, '1', { expirationTtl: INFLIGHT_TTL })
+    .catch(e => console.error('inflight mark failed', e && e.message));
 
   try {
-    return await reserveAndSummarize(env, ctx, origin, { videoUrl, cacheKey, installId, clientIp, kind, extra, spans });
-  } finally {
-    ctx.waitUntil(
-      env.CACHE.delete(inflightKey).catch(e => console.error('inflight release failed', e && e.message))
-    );
-  }
-}
+    const day = dayKey();
+    const cap = await reserveDaily(env, day, o.pool);
+    if (cap === 'unset') console.error('daily cap missing or unusable — refusing to spend');
+    if (cap !== true) throw upstreamError('CAPACITY', false);
 
-async function reserveAndSummarize(env, ctx, origin, { videoUrl, cacheKey, installId, clientIp, kind, extra, spans }) {
-  const cap = dailyCap(env);
-  if (cap === null) {
-    console.error('DAILY_CALL_CAP missing or unusable — refusing to spend');
-    return json({ error: 'CAPACITY' }, 503, origin, env);
-  }
-
-  const day = dayKey();
-  const installKey = `install:${installId}`;
-  const ipCounterKey = `ip:${await hashIp(clientIp, env)}`;
-
-  // Each counter is claimed with a single conditional statement BEFORE the paid
-  // call, and the statement's own success is the gate. Reading a count, then
-  // spending, then recording the spend let every request in a concurrent burst
-  // observe the same pre-burst value and sail past every limit at once.
-  if (!await reserveDaily(env, day, cap)) {
-    return json({ error: 'CAPACITY' }, 503, origin, env);
-  }
-
-  const installCount = await reserve(env, installKey, FREE_PER_MONTH);
-  if (installCount === null) {
-    await release([() => refundDaily(env, day)]);
-    return json({ error: 'LIMIT_REACHED', remaining: 0 }, 429, origin, env);
-  }
-
-  const ipCount = await reserve(env, ipCounterKey, IP_PER_MONTH);
-  if (ipCount === null) {
-    await release([() => refund(env, installKey), () => refundDaily(env, day)]);
-    // Deliberately not LIMIT_REACHED: this caller's own quota is untouched,
-    // they just share an egress IP with heavy neighbours. Reporting it as a
-    // spent free tier shows a first-time user on office NAT a paywall.
-    return json(
-      { error: 'RATE_LIMITED_NETWORK', remaining: Math.max(0, FREE_PER_MONTH - installCount + 1) },
-      429, origin, env, { 'Retry-After': '3600' }
-    );
-  }
-
-  let result;
-  const meter = { in: 0, out: 0 };
-  try {
-    result = await callGemini(videoUrl, env.GEMINI_API_KEY, kind, extra, spans, meter);
-    ctx.waitUntil(recordTokens(env, day, meter).catch(e => console.error('token record failed', e && e.message)));
-  } catch (err) {
-    // A billed failure still cost tokens, so it is counted even though no result came back.
-    if (err.billed) ctx.waitUntil(recordTokens(env, day, meter).catch(() => {}));
-    // Google bills a 200 even when its body is unusable, so only failures that
-    // happened before we were charged are refunded. Refunding a truncated or
-    // safety-blocked response would turn those videos into a free-call loop.
-    if (!err.billed) {
-      await release([
-        () => refund(env, installKey),
-        () => refund(env, ipCounterKey),
-        () => refundDaily(env, day),
-      ]);
+    const meter = { in: 0, out: 0 };
+    let result;
+    try {
+      result = await callGemini(`https://www.youtube.com/watch?v=${o.videoId}`, env.GEMINI_API_KEY, hotspotLine(o.spans), o.spans, meter);
+    } catch (err) {
+      if (err.billed) {
+        ctx.waitUntil(recordTokens(env, day, meter).catch(() => {}));
+        ctx.waitUntil(env.CACHE.put(o.failKey, clientCode(err.message), { expirationTtl: FAIL_TTL }).catch(() => {}));
+      } else {
+        await release([() => refundDaily(env, day, o.pool)]);
+      }
+      throw err;
     }
-    throw err;
+    ctx.waitUntil(recordTokens(env, day, meter).catch(e => console.error('token record failed', e && e.message)));
+
+    // A price is only stored when it came from Gemini's own count. A length
+    // the extension reported is never shared with the next viewer.
+    const seconds = watchedSeconds(meter);
+    const stored = {
+      ...result,
+      durationSec: seconds ? Math.round(seconds) : (o.hintSec ? Math.round(o.hintSec) : null),
+      credits: seconds ? creditsFor(seconds) : null,
+    };
+    // Awaited rather than deferred: the next request for this video decides
+    // whether to pay Gemini by reading these, so they have to be written
+    // before this one answers. Neither may throw — a bookkeeping failure
+    // costs a repeat analysis, and must never lose an answer already paid for.
+    await env.CACHE.put(o.cacheKey, JSON.stringify(stored), { expirationTtl: SUMMARY_TTL })
+      .catch(e => console.error('cache write failed', e && e.message));
+    await recordAnalysis(env, o.cacheKey);
+    return { stored, fromCache: false };
+  } finally {
+    ctx.waitUntil(env.CACHE.delete(o.inflightKey).catch(() => {}));
   }
-
-  ctx.waitUntil(
-    env.CACHE.put(cacheKey, JSON.stringify(result), { expirationTtl: SUMMARY_TTL })
-      .catch(e => console.error('cache write failed', e && e.message))
-  );
-
-  return json(
-    { ...result, remaining: Math.max(0, FREE_PER_MONTH - installCount) },
-    200, origin, env
-  );
 }
 
-// Text-only, so no video is processed and this is far cheaper than the others.
-// It still reserves quota because it is a paid model call.
-async function handleSynthesize(request, env, origin, clientIp) {
-  const body = await request.json().catch(() => null);
-  if (!body) return json({ error: 'BAD_REQUEST' }, 400, origin, env);
-
-  const { installId, entries } = body;
-  if (typeof installId !== 'string' || installId.length < 16 || installId.length > 64) {
-    return json({ error: 'BAD_INSTALL_ID' }, 400, origin, env);
+// Another request from the same person is already paying for this video.
+async function joinPending(env, who, cacheKey, origin) {
+  const settled = await waitForCache(env, cacheKey);
+  if (settled) {
+    return json({ ...settled, fromCache: true, charged: 0, account: await chargedAccount(env, who, null) }, 200, origin, env);
   }
-  if (!Array.isArray(entries) || entries.length < 2 || entries.length > 12) {
-    return json({ error: 'NEED_TWO_VIDEOS' }, 400, origin, env);
-  }
+  return json({ error: 'IN_PROGRESS', charged: 0 }, 503, origin, env, { 'Retry-After': '20' });
+}
 
-  const cap = dailyCap(env);
-  if (cap === null) return json({ error: 'CAPACITY' }, 503, origin, env);
-  if (!await underEdgeLimit(env, ipBucket(clientIp))) {
-    return json({ error: 'RATE_LIMITED' }, 429, origin, env, { 'Retry-After': '60' });
+// Neither of these may fail a request. Falling back to paying for a repeat
+// analysis is the safe direction; refusing to answer is not.
+async function recordAnalysis(env, cacheKey) {
+  try {
+    await env.DB.prepare(
+      'INSERT INTO analyses (cache_key, created_at) VALUES (?, ?) ' +
+      'ON CONFLICT(cache_key) DO UPDATE SET created_at = excluded.created_at'
+    ).bind(cacheKey, Date.now()).run();
+  } catch (e) {
+    console.error('analysis index write failed', e && e.message);
   }
+}
 
-  const day = dayKey();
-  if (!await reserveDaily(env, day, cap)) return json({ error: 'CAPACITY' }, 503, origin, env);
-
-  const installKey = `install:${installId}`;
-  const installCount = await reserve(env, installKey, FREE_PER_MONTH);
-  if (installCount === null) {
-    await release([() => refundDaily(env, day)]);
-    return json({ error: 'LIMIT_REACHED', remaining: 0 }, 429, origin, env);
+async function analysisRecorded(env, cacheKey) {
+  try {
+    const row = await env.DB.prepare(
+      'SELECT 1 AS hit FROM analyses WHERE cache_key = ? AND created_at > ?'
+    ).bind(cacheKey, Date.now() - ANALYSIS_FRESH_MS).first();
+    return !!row;
+  } catch (e) {
+    console.error('analysis index read failed', e && e.message);
+    return false;
   }
+}
+
+async function waitForCache(env, cacheKey) {
+  const deadline = Date.now() + WAIT_TOTAL_MS;
+  while (Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, WAIT_STEP_MS));
+    const hit = await env.CACHE.get(cacheKey, 'json');
+    if (hit) return hit;
+  }
+  return null;
+}
+
+// ── Synthesis ────────────────────────────────────────────────────────────────
+
+// A paid customer's failed syntheses are refunded, but only a few a day: the
+// input is theirs, so a prompt built to fail would otherwise be a free loop
+// on our Gemini bill.
+const SYNTH_FAIL_REFUNDS_PER_DAY = 3;
+
+// Text-only, so no video is processed. It is still a paid model call, so it
+// costs one credit.
+async function handleSynthesize(body, env, origin, who) {
+  const { entries } = body;
+  if (!Array.isArray(entries) || entries.length < 2) return json({ error: 'NEED_TWO_VIDEOS' }, 400, origin, env);
+  if (entries.length > 12) return json({ error: 'TOO_MANY_VIDEOS' }, 400, origin, env);
 
   // Every field is truncated and re-serialised here, so the prompt shape is
   // ours no matter what the client sent.
@@ -338,14 +665,42 @@ async function handleSynthesize(request, env, origin, clientIp) {
     ].join('\n');
   }).join('\n\n');
 
+  const failKey = `sfail:${await digest(env, 'synth', sources)}`;
+  if (await env.CACHE.get(failKey)) return json({ error: 'MODEL_DECLINED', charged: 0 }, 502, origin, env);
+
+  const reqId = crypto.randomUUID();
+  const c = await charge(env, who, 1, reqId, { kind: 'synthesis' });
+  if (c.error) {
+    return json({ error: c.error, needed: 1, charged: 0, account: await accountSummary(env, who, { full: true }) },
+      chargeStatus(c.error), origin, env);
+  }
+
+  const day = dayKey();
+  const meter = { in: 0, out: 0 };
+  let billed = false;
   try {
-    const meter = { in: 0, out: 0 };
-    const out = await callGeminiText(SYNTH_PROMPT(entries.length) + '\n\nSOURCES:\n' + sources, env.GEMINI_API_KEY, meter);
-    await recordTokens(env, day, meter).catch(e => console.error('token record failed', e && e.message));
-    return json({ synthesis: out, remaining: Math.max(0, FREE_PER_MONTH - installCount) }, 200, origin, env);
+    const cap = await reserveDaily(env, day, c.source);
+    if (cap !== true) throw upstreamError('CAPACITY', false);
+    let out;
+    try {
+      out = await callGeminiText(SYNTH_PROMPT(entries.length) + '\n\nSOURCES:\n' + sources, env.GEMINI_API_KEY, meter);
+    } catch (err) {
+      billed = Boolean(err.billed);
+      if (billed) await env.CACHE.put(failKey, '1', { expirationTtl: FAIL_TTL }).catch(() => {});
+      else await release([() => refundDaily(env, day, c.source)]);
+      throw err;
+    }
+    await Promise.all([recordTokens(env, day, meter), recordCredits(env, c)])
+      .catch(e => console.error('synthesis bookkeeping failed', e && e.message));
+    return json({ synthesis: out, charged: 1, account: await chargedAccount(env, who, c) }, 200, origin, env);
   } catch (err) {
-    if (!err.billed) await release([() => refund(env, installKey), () => refundDaily(env, day)]);
-    throw err;
+    if (billed) await recordTokens(env, day, meter).catch(() => {});
+    const refundable = !billed
+      || await reserve(env, `synthfail:${ownerOf(who)}:${day}`, SYNTH_FAIL_REFUNDS_PER_DAY, 1).catch(() => null) !== null;
+    if (refundable) await uncharge(env, who, c, 1, reqId, 'refund');
+    else await recordCredits(env, c).catch(() => {});
+    console.error('synthesis failed', err && err.message);
+    return errorResponse(err, origin, env, { charged: refundable ? 0 : 1, account: await chargedAccount(env, who, null) });
   }
 }
 
@@ -372,12 +727,220 @@ const SYNTH_SCHEMA = {
   required: ['overview', 'themes', 'conflicts', 'gaps'],
 };
 
+// ── Payments ─────────────────────────────────────────────────────────────────
+
+const CHECKOUT_REUSE_MS = 30 * 60 * 1000;
+const CHECKOUTS_PER_INSTALL_PER_DAY = 10;
+
+async function handleCheckout(body, env, origin, who) {
+  const plan = String(body.plan || '');
+  const productId = dodo.plans(env)[plan];
+  if (!productId) return json({ error: 'BAD_PLAN' }, 400, origin, env);
+
+  // A second subscription would bill them twice. Changing plan happens in
+  // Dodo's customer portal, where they see the price before confirming.
+  if (who.customer && !dodo.ONE_TIME_PLANS.has(plan)) {
+    const cust = await env.DB.prepare('SELECT status FROM customers WHERE customer_id = ?').bind(who.customer).first();
+    if (cust && ['active', 'on_hold', 'past_due'].includes(cust.status)) {
+      return json({ error: 'ALREADY_SUBSCRIBED' }, 409, origin, env);
+    }
+  }
+
+  // Clicking the same plan again reopens the same checkout instead of
+  // creating another one: every new session is a call on our Dodo key.
+  const now = Date.now();
+  const recent = await env.DB.prepare(
+    `SELECT url FROM checkouts WHERE install = ?1 AND plan = ?2 AND url IS NOT NULL AND failed_at IS NULL
+     AND created_at > ?3 ORDER BY created_at DESC LIMIT 1`
+  ).bind(who.install, plan, now - CHECKOUT_REUSE_MS).first();
+  if (recent) return json({ url: recent.url }, 200, origin, env);
+
+  const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM checkouts WHERE install = ?1 AND created_at > ?2')
+    .bind(who.install, now - 86400000).first();
+  if (count && count.n >= CHECKOUTS_PER_INSTALL_PER_DAY) {
+    return json({ error: 'RATE_LIMITED' }, 429, origin, env, { 'Retry-After': '3600' });
+  }
+
+  const nonce = crypto.randomUUID().replace(/-/g, '');
+  const session = await dodo.createCheckout(env, { productId, nonce, customerId: who.customer });
+  if (!session) return json({ error: 'BILLING_UNAVAILABLE' }, 503, origin, env);
+  await env.DB.prepare(
+    'INSERT INTO checkouts (nonce, install, plan, created_at, session_id, url) VALUES (?1, ?2, ?3, ?4, ?5, ?6)'
+  ).bind(nonce, who.install, plan, now, session.sessionId, session.url).run();
+  return json({ url: session.url }, 200, origin, env);
+}
+
+async function handlePortal(env, origin, who) {
+  if (!who.customer) return json({ error: 'NOT_LINKED' }, 404, origin, env);
+  const url = await dodo.portalLink(env, who.customer);
+  if (!url) return json({ error: 'BILLING_UNAVAILABLE' }, 503, origin, env);
+  return json({ url }, 200, origin, env);
+}
+
+const LICENSE_ATTEMPTS_PER_DAY = 10;
+
+// A license key is how a purchase follows someone to a new browser. Dodo
+// emails it at checkout; activating it here ties this install to the buyer.
+async function handleLicense(body, env, origin, who) {
+  const key = typeof body.key === 'string' ? body.key.trim() : '';
+  if (key.length < 8 || key.length > 100) return json({ error: 'KEY_NOT_FOUND' }, 400, origin, env);
+
+  const keyHash = await digest(env, 'license', key);
+  const account = async (customerId) =>
+    json(await accountSummary(env, { ...who, customer: customerId }, { full: true }), 200, origin, env);
+
+  // Pasting the same key again on the same browser is a no-op, not another
+  // of the key's three activations.
+  const current = await env.DB.prepare('SELECT customer_id FROM links WHERE install = ?1 AND key_hash = ?2')
+    .bind(who.install, keyHash).first();
+  if (current) return account(current.customer_id);
+
+  if (await reserve(env, `license:${who.install}:${dayKey()}`, LICENSE_ATTEMPTS_PER_DAY, 1) === null) {
+    return json({ error: 'RATE_LIMITED' }, 429, origin, env, { 'Retry-After': '3600' });
+  }
+
+  const name = `roughcut-${who.install.slice(0, 12)}`;
+  let r = await dodo.activateLicense(env, key, name);
+  // All activations used: move the key here from the browser that activated
+  // it longest ago, rather than locking the buyer out of what they paid for.
+  if (!r.ok && r.reason === 'KEY_LIMIT') {
+    const oldest = await env.DB.prepare(
+      'SELECT install, instance_id FROM links WHERE key_hash = ? AND instance_id IS NOT NULL ORDER BY created_at ASC LIMIT 1'
+    ).bind(keyHash).first();
+    if (oldest && await dodo.deactivateLicense(env, key, oldest.instance_id)) {
+      await env.DB.prepare('DELETE FROM links WHERE install = ?').bind(oldest.install).run();
+      r = await dodo.activateLicense(env, key, name);
+    }
+  }
+  if (!r.ok) return json({ error: r.reason }, r.reason === 'BILLING_UNAVAILABLE' ? 503 : 400, origin, env);
+
+  const d = r.data || {};
+  const reject = async (code, status) => {
+    if (d.id) await dodo.deactivateLicense(env, key, d.id).catch(() => {});
+    return json({ error: code }, status, origin, env);
+  };
+
+  // Activation is a public endpoint that accepts any Dodo merchant's keys, so
+  // a key only counts if Dodo says it belongs to us and to one of our plans.
+  const plan = d.product && dodo.planForProduct(env, d.product.product_id);
+  const customerId = d.customer && d.customer.customer_id;
+  if (d.business_id !== env.DODO_BUSINESS_ID || !plan || !customerId) return reject('KEY_NOT_FOUND', 400);
+
+  // And only if it was issued for a purchase made through our own checkout.
+  // A key bought through a plain Dodo payment link can be filed under anyone
+  // whose email the buyer typed, and must not open that person's credits.
+  const origin_ = d.license_key_id ? await dodo.licenseOrigin(env, d.license_key_id) : null;
+  if (!origin_) return reject('BILLING_UNAVAILABLE', 503);
+  const trusted = await env.DB.prepare(
+    `SELECT customer_id FROM purchases
+     WHERE (?1 IS NOT NULL AND payment_id = ?1) OR (?2 IS NOT NULL AND subscription_id = ?2) LIMIT 1`
+  ).bind(origin_.paymentId, origin_.subscriptionId).first();
+  if (!trusted || trusted.customer_id !== customerId) return reject('KEY_NOT_FOUND', 400);
+
+  await link(env, who.install, customerId, 'license', d.id || null, keyHash);
+  return account(customerId);
+}
+
+async function link(env, install, customerId, source, instanceId, keyHash) {
+  await env.DB.prepare(
+    `INSERT INTO links (install, customer_id, source, instance_id, key_hash, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+     ON CONFLICT(install) DO UPDATE SET customer_id = ?2, source = ?3, instance_id = ?4, key_hash = ?5, created_at = ?6`
+  ).bind(install, customerId, source, instanceId, keyHash, Date.now()).run();
+}
+
+// Dodo retries anything that is not a 2xx, and may deliver an event more than
+// once or out of order. Every write below is an upsert keyed on Dodo's own ids,
+// so replaying an event changes nothing.
+async function handleWebhook(request, env) {
+  const raw = await request.text();
+  if (!await dodo.verifyWebhook(env.DODO_WEBHOOK_SECRET, request.headers, raw)) {
+    console.error('webhook signature rejected');
+    return new Response('invalid signature', { status: 401 });
+  }
+
+  let evt;
+  try { evt = JSON.parse(raw); } catch { return new Response('bad json', { status: 400 }); }
+  if (evt.business_id !== env.DODO_BUSINESS_ID) return new Response('ignored');
+
+  const type = String(evt.type || '');
+  const d = evt.data || {};
+  const customerId = d.customer && d.customer.customer_id;
+  console.log('webhook', type, d.payment_id || d.subscription_id || '', d.status || '');
+
+  if (type.startsWith('subscription.') && customerId && d.subscription_id) {
+    // Display only. An old subscription's cancellation arriving late must not
+    // overwrite a newer active one, so a row only changes for its own
+    // subscription, for a new active one, or when nothing live is recorded.
+    await env.DB.prepare(
+      `INSERT INTO customers (customer_id, plan, subscription_id, status, renews_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+       ON CONFLICT(customer_id) DO UPDATE SET plan = ?2, subscription_id = ?3, status = ?4, renews_at = ?5, updated_at = ?6
+       WHERE customers.subscription_id = ?3 OR ?4 = 'active' OR customers.status NOT IN ('active', 'on_hold', 'past_due')`
+    ).bind(customerId, dodo.planForProduct(env, d.product_id), d.subscription_id,
+      String(d.status || ''), d.next_billing_date || null, Date.now()).run();
+    if (type === 'subscription.failed' || d.status === 'failed') await markCheckoutFailed(env, d.metadata);
+  } else if (type === 'payment.succeeded' && customerId && (!d.status || d.status === 'succeeded')) {
+    await linkFromPayment(env, d, customerId);
+  } else if (type === 'payment.failed') {
+    await markCheckoutFailed(env, d.metadata);
+  }
+
+  return new Response('ok');
+}
+
+// Links a browser to a buyer only when the payment went through the exact
+// checkout session this Worker opened for that browser. Dodo's plain payment
+// links accept metadata in the URL, so a nonce on its own proves nothing.
+async function linkFromPayment(env, d, customerId) {
+  const nonce = d.metadata && d.metadata.rc;
+  if (typeof nonce !== 'string' || !/^[a-f0-9]{32}$/.test(nonce)) return;
+  const row = await env.DB.prepare('SELECT install, session_id FROM checkouts WHERE nonce = ?').bind(nonce).first();
+  if (!row) return;
+  if (!row.session_id || row.session_id !== d.checkout_session_id) {
+    console.error('checkout session mismatch', row.session_id ? 'differs' : 'none stored', d.checkout_session_id ? 'present' : 'absent');
+    return;
+  }
+  await link(env, row.install, customerId, 'checkout', null, null);
+  await env.DB.prepare(
+    'INSERT OR IGNORE INTO purchases (payment_id, subscription_id, customer_id, install, created_at) VALUES (?1, ?2, ?3, ?4, ?5)'
+  ).bind(d.payment_id, d.subscription_id || null, customerId, row.install, Date.now()).run();
+  // Single use: later renewals of this subscription carry the same metadata
+  // and must not re-link anything. An earlier failed attempt from this
+  // browser no longer matters once one has gone through.
+  await env.DB.prepare('DELETE FROM checkouts WHERE nonce = ?').bind(nonce).run();
+  await env.DB.prepare('UPDATE checkouts SET failed_at = NULL WHERE install = ?').bind(row.install).run();
+}
+
+async function markCheckoutFailed(env, metadata) {
+  const nonce = metadata && metadata.rc;
+  if (typeof nonce !== 'string' || !/^[a-f0-9]{32}$/.test(nonce)) return;
+  await env.DB.prepare('UPDATE checkouts SET failed_at = ?1 WHERE nonce = ?2 AND failed_at IS NULL')
+    .bind(Date.now(), nonce).run();
+}
+
+async function maintenance(env) {
+  const { results } = await env.DB.prepare(
+    'SELECT key, customer_id, amount FROM pending_refunds ORDER BY created_at LIMIT 50'
+  ).all();
+  for (const r of results || []) {
+    const res = await dodo.credit(env, r.customer_id, r.amount, r.key, REFUND_REASON);
+    if (res.ok) await env.DB.prepare('DELETE FROM pending_refunds WHERE key = ?').bind(r.key).run();
+    else await env.DB.prepare('UPDATE pending_refunds SET attempts = attempts + 1 WHERE key = ?').bind(r.key).run();
+  }
+  const now = Date.now();
+  await env.DB.prepare('DELETE FROM checkouts WHERE created_at < ?').bind(now - 2 * 86400000).run();
+  await env.DB.prepare('DELETE FROM unlocks WHERE pending = 1 AND created_at < ?').bind(now - 86400000).run();
+  await env.DB.prepare('DELETE FROM analyses WHERE created_at < ?').bind(now - 86400000).run();
+}
+
+// ── Gemini ───────────────────────────────────────────────────────────────────
+
 async function callGeminiText(prompt, apiKey, meter = null) {
   const body = JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.4, maxOutputTokens: 4096,
-          responseMimeType: 'application/json', responseSchema: SYNTH_SCHEMA },
-      });
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: { temperature: 0.4, maxOutputTokens: 4096,
+      responseMimeType: 'application/json', responseSchema: SYNTH_SCHEMA },
+  });
   let res;
   for (const m of MODEL_CHAIN) {
     res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`,
@@ -387,7 +950,7 @@ async function callGeminiText(prompt, apiKey, meter = null) {
   }
   if (!res.ok) {
     console.error('gemini text error', res.status);
-    throw upstreamError(`GEMINI_${res.status}`, res.status === 200);
+    throw upstreamError(`GEMINI_${res.status}`, false);
   }
   const data = await res.json();
   readUsage(data, meter);
@@ -403,39 +966,27 @@ async function callGeminiText(prompt, apiKey, meter = null) {
   try { return JSON.parse(raw); } catch { throw upstreamError('BAD_JSON', true); }
 }
 
-async function waitForCache(env, cacheKey) {
-  const deadline = Date.now() + WAIT_TOTAL_MS;
-  while (Date.now() < deadline) {
-    await new Promise(r => setTimeout(r, WAIT_STEP_MS));
-    const hit = await env.CACHE.get(cacheKey, 'json');
-    if (hit) return hit;
-  }
-  return null;
-}
-
-// ── Gemini ───────────────────────────────────────────────────────────────────
-
-async function callGemini(videoUrl, apiKey, kind, extra, spans = [], meter = null, fps = VIDEO_FPS, model = null) {
+async function callGemini(videoUrl, apiKey, extra, spans = [], meter = null, fps = VIDEO_FPS, model = null) {
   // An explicit model is for measurement and must not silently switch.
   const chain = model ? [model] : MODEL_CHAIN;
   const body = JSON.stringify({
-      contents: [{
-        parts: [
-          { text: ANALYSIS_PROMPT + (extra || '') },
-          {
-            fileData: { mimeType: 'video/mp4', fileUri: videoUrl },
-            videoMetadata: { startOffset: '0s', endOffset: `${MAX_VIDEO_SECONDS}s`, fps },
-          },
-        ],
-      }],
-      generationConfig: {
-        temperature: 0.3,
-        maxOutputTokens: 8192,
-        mediaResolution: 'MEDIA_RESOLUTION_LOW',
-        responseMimeType: 'application/json',
-        responseSchema: ANALYSIS_SCHEMA,
-      },
-    });
+    contents: [{
+      parts: [
+        { text: ANALYSIS_PROMPT + (extra || '') },
+        {
+          fileData: { mimeType: 'video/mp4', fileUri: videoUrl },
+          videoMetadata: { startOffset: '0s', endOffset: `${MAX_VIDEO_SECONDS}s`, fps },
+        },
+      ],
+    }],
+    generationConfig: {
+      temperature: 0.3,
+      maxOutputTokens: 8192,
+      mediaResolution: 'MEDIA_RESOLUTION_LOW',
+      responseMimeType: 'application/json',
+      responseSchema: ANALYSIS_SCHEMA,
+    },
+  });
 
   let res, used;
   for (const m of chain) {
@@ -472,25 +1023,23 @@ async function callGemini(videoUrl, apiKey, kind, extra, spans = [], meter = nul
   } catch {
     throw upstreamError('BAD_JSON', true);
   }
-  return shapeAnalysis(parsed, spans);
+  return shapeAnalysis(parsed, spans, watchedSeconds(meter, fps));
 }
 
 // Only the summary is mandatory: a video can honestly have no clip-worthy
 // moment, and one malformed chapter should not throw away a paid-for summary.
-function shapeAnalysis(parsed, spans) {
+function shapeAnalysis(parsed, spans, watchedSec) {
   if (!Array.isArray(parsed.takeaways) || typeof parsed.fullSummary !== 'string') {
     throw upstreamError('BAD_SHAPE', true);
   }
 
-  // Timed results are clamped to the window actually analysed, so a
-  // hallucinated timestamp cannot send the player past the end of the clip.
+  // Timed results are clamped to the stretch Gemini actually watched, so a
+  // hallucinated timestamp cannot send the player past the end of the video.
+  const limit = Math.min(MAX_VIDEO_SECONDS, watchedSec || MAX_VIDEO_SECONDS);
   const timed = (arr) => (Array.isArray(arr) ? arr : [])
-    .filter(x => x && Number.isFinite(x.startSec) && Number.isFinite(x.endSec) && x.endSec > x.startSec)
-    .map(x => ({
-      ...x,
-      startSec: Math.max(0, Math.min(MAX_VIDEO_SECONDS, x.startSec)),
-      endSec: Math.max(0, Math.min(MAX_VIDEO_SECONDS, x.endSec)),
-    }));
+    .map(({ start, end, ...rest }) => ({ ...rest, startSec: toSec(start), endSec: toSec(end) }))
+    .filter(x => Number.isFinite(x.startSec) && Number.isFinite(x.endSec) && x.endSec > x.startSec && x.startSec < limit)
+    .map(x => ({ ...x, startSec: Math.max(0, x.startSec), endSec: Math.min(limit, x.endSec) }));
 
   return {
     summary: {
@@ -519,92 +1068,24 @@ function upstreamError(message, billed) {
 
 // Codes safe to name to the caller. Everything else collapses to UPSTREAM_FAILED
 // so no detail about the provider or the key can leak through an error body.
-const CLIENT_SAFE_ERRORS = new Set(['TRUNCATED_RESPONSE', 'BAD_SHAPE', 'BAD_JSON', 'EMPTY_RESPONSE']);
+const CLIENT_SAFE_ERRORS = new Set([
+  'TRUNCATED_RESPONSE', 'BAD_SHAPE', 'BAD_JSON', 'EMPTY_RESPONSE', 'MODEL_DECLINED', 'IN_PROGRESS', 'CAPACITY',
+]);
 
-function upstreamResponse(err, origin, env) {
-  const code = err && err.message;
-  const safe = CLIENT_SAFE_ERRORS.has(code) ? code : 'UPSTREAM_FAILED';
-  return json({ error: safe }, 502, origin, env);
+// Gemini answering with no text and a reason (SAFETY, RECITATION, …) means
+// it declined this video, which retrying will not change.
+function clientCode(message) {
+  const code = String(message || '');
+  if (code.startsWith('EMPTY_RESPONSE_')) return 'MODEL_DECLINED';
+  return CLIENT_SAFE_ERRORS.has(code) ? code : 'UPSTREAM_FAILED';
 }
 
-// ── Admin ────────────────────────────────────────────────────────────────────
-
-// Rough per-call figure for video analysis; text synthesis is far cheaper, so
-// this reads as an upper bound rather than a bill.
-const EST_COST_PER_CALL = 0.006;
-
-async function statsJson(env) {
-  const [daily, installs, totals] = await Promise.all([
-    env.DB.prepare('SELECT day, calls, hits FROM daily_spend ORDER BY day DESC LIMIT 30').all(),
-    env.DB.prepare("SELECT COUNT(*) AS n FROM usage WHERE key LIKE 'install:%' AND key LIKE '%' || ?1").bind(monthKey()).first(),
-    env.DB.prepare('SELECT SUM(calls) AS calls, SUM(hits) AS hits FROM daily_spend').first(),
-  ]);
-
-  const rows = (daily.results || []).map(r => ({ day: r.day, calls: r.calls || 0, hits: r.hits || 0 }));
-  const today = rows.find(r => r.day === dayKey()) || { calls: 0, hits: 0 };
-  const cap = dailyCap(env);
-
-  return new Response(JSON.stringify({
-    today: { ...today, cap, costEstimate: +(today.calls * EST_COST_PER_CALL).toFixed(2) },
-    month: {
-      installs: installs ? installs.n : 0,
-      key: monthKey(),
-    },
-    allTime: {
-      calls: (totals && totals.calls) || 0,
-      hits: (totals && totals.hits) || 0,
-      costEstimate: +(((totals && totals.calls) || 0) * EST_COST_PER_CALL).toFixed(2),
-    },
-    daily: rows,
-    freePerMonth: FREE_PER_MONTH,
-    estCostPerCall: EST_COST_PER_CALL,
-  }), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
-}
-
-// ── Counters (D1) ────────────────────────────────────────────────────────────
-
-function monthKey() {
-  const d = new Date();
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
-}
-
-function dayKey() {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function dailyCap(env) {
-  const cap = Number(env.DAILY_CALL_CAP);
-  // Fail closed. A missing or malformed value used to read as "no cap at all",
-  // so one bad deploy silently removed the only global bound on spend.
-  return Number.isFinite(cap) && cap > 0 ? Math.floor(cap) : null;
-}
-
-// Returns the caller's new count, or null when the limit was already reached.
-// The conditional upsert makes claiming the slot and checking the limit one
-// indivisible step, so concurrent callers cannot all win the same slot.
-async function reserve(env, prefix, limit) {
-  const row = await env.DB.prepare(
-    `INSERT INTO usage (key, count, updated_at) VALUES (?1, 1, ?2)
-     ON CONFLICT(key) DO UPDATE SET count = count + 1, updated_at = ?2
-     WHERE usage.count < ?3
-     RETURNING count`
-  ).bind(`${prefix}:${monthKey()}`, Date.now(), limit).first();
-  return row ? row.count : null;
-}
-
-async function refund(env, prefix) {
-  await env.DB.prepare('UPDATE usage SET count = count - 1, updated_at = ? WHERE key = ? AND count > 0')
-    .bind(Date.now(), `${prefix}:${monthKey()}`).run();
-}
-
-async function reserveDaily(env, day, cap) {
-  const row = await env.DB.prepare(
-    `INSERT INTO daily_spend (day, calls) VALUES (?1, 1)
-     ON CONFLICT(day) DO UPDATE SET calls = calls + 1
-     WHERE daily_spend.calls < ?2
-     RETURNING calls`
-  ).bind(day, cap).first();
-  return Boolean(row);
+// `charged` tells the extension whether a credit was kept, so it never says
+// "no credit was used" when one was.
+function errorResponse(err, origin, env, extra = {}) {
+  const code = clientCode(err && err.message);
+  const busy = code === 'IN_PROGRESS' || code === 'CAPACITY';
+  return json({ error: code, ...extra }, busy ? 503 : 502, origin, env, code === 'IN_PROGRESS' ? { 'Retry-After': '20' } : undefined);
 }
 
 // Thinking tokens are billed at the output rate, so they are counted as output.
@@ -615,18 +1096,145 @@ function readUsage(data, meter) {
   meter.visible = u.candidatesTokenCount || 0;
   meter.thoughts = u.thoughtsTokenCount || 0;
   meter.out = meter.visible + meter.thoughts;
+  meter.details = u.promptTokensDetails || null;
+  const byModality = (m) => (u.promptTokensDetails || []).find(d => d && d.modality === m);
+  const audio = byModality('AUDIO');
+  const video = byModality('VIDEO');
+  if (audio && audio.tokenCount) meter.audioTokens = audio.tokenCount;
+  if (video && video.tokenCount) meter.videoTokens = video.tokenCount;
 }
 
-async function recordTokens(env, day, meter) {
-  if (!meter || (!meter.in && !meter.out)) return;
-  await env.DB.prepare(
-    `INSERT INTO daily_spend (day, calls, in_tokens, out_tokens) VALUES (?1, 0, ?2, ?3)
-     ON CONFLICT(day) DO UPDATE SET in_tokens = in_tokens + ?2, out_tokens = out_tokens + ?3`
-  ).bind(day, meter.in, meter.out).run();
+// ── Admin ────────────────────────────────────────────────────────────────────
+
+async function handleAdmin(request, env, url) {
+  if (request.method !== 'GET') return new Response('Method not allowed', { status: 405 });
+  const token = env.ADMIN_TOKEN;
+  // No secret configured means no admin surface at all, rather than an open one.
+  if (!token || url.searchParams.get('k') !== token) {
+    return new Response('Not found', { status: 404 });
+  }
+  const jsonRes = (obj, status = 200) => new Response(JSON.stringify(obj, null, 1),
+    { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+
+  switch (url.pathname) {
+    case '/admin':
+      return new Response(DASHBOARD_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+    case '/admin/stats':
+      return statsJson(env);
+    case '/admin/dodo-check':
+      return jsonRes(await dodoCheck(env));
+    // Read-only look at one subscription or payment, to see why a checkout
+    // failed. Only these two id shapes, only GET — never a passthrough.
+    case '/admin/dodo-lookup': {
+      const id = url.searchParams.get('id') || '';
+      const path = /^sub_[A-Za-z0-9]+$/.test(id) ? `/subscriptions/${id}` : /^pay_[A-Za-z0-9]+$/.test(id) ? `/payments/${id}` : null;
+      if (!path) return new Response('bad id', { status: 400 });
+      const r = await fetch(`${dodo.dodoBase(env)}${path}`, { headers: { Authorization: `Bearer ${env.DODO_API_KEY}` } });
+      return new Response(await r.text(), { status: r.status, headers: { 'content-type': 'application/json' } });
+    }
+    case '/admin/trial': {
+      const v = url.searchParams.get('v') || '';
+      const fps = Number(url.searchParams.get('fps')) || VIDEO_FPS;
+      if (!VIDEO_ID_RE.test(v)) return new Response('bad v', { status: 400 });
+      const meter = {};
+      const started = Date.now();
+      const model = pickModel(url.searchParams.get('model'));
+      try {
+        const result = await callGemini(`https://www.youtube.com/watch?v=${v}`, env.GEMINI_API_KEY, '', [], meter, fps, model);
+        return jsonRes({ videoId: v, fps, model, ms: Date.now() - started, usage: meter, result });
+      } catch (err) {
+        return jsonRes({ videoId: v, fps, error: err.message, usage: meter }, 502);
+      }
+    }
+    case '/admin/count': {
+      const v = url.searchParams.get('v') || '';
+      const end = Math.min(MAX_VIDEO_SECONDS, Math.max(1, Number(url.searchParams.get('end')) || MAX_VIDEO_SECONDS));
+      if (!VIDEO_ID_RE.test(v)) return new Response('bad v', { status: 400 });
+      return jsonRes({ videoId: v, endSec: end, ...(await countVideoTokens(v, end, env.GEMINI_API_KEY,
+        Number(url.searchParams.get('fps')) || null, pickModel(url.searchParams.get('model')) || MODEL)) });
+    }
+  }
+  return new Response('Not found', { status: 404 });
+}
+
+// Read-only audit of the Dodo setup against what this Worker assumes. It only
+// reads ids from our own config, so it cannot be pointed anywhere else — the
+// Dodo key has write access and this must never become a passthrough.
+async function dodoCheck(env) {
+  const base = dodo.dodoBase(env);
+  const get = async (path) => {
+    const r = await fetch(`${base}${path}`, { headers: { Authorization: `Bearer ${env.DODO_API_KEY}` } });
+    return { status: r.status, data: await r.json().catch(() => null) };
+  };
+  const problems = [];
+  const credit = await get(`/credit-entitlements/${env.DODO_CREDIT_ID}`);
+  if (credit.status !== 200) problems.push(`credit type ${env.DODO_CREDIT_ID}: HTTP ${credit.status}`);
+  else {
+    if (credit.data.overage_enabled) problems.push('credit type allows overage — debits could go below zero');
+    if (credit.data.precision !== 0) problems.push(`credit precision is ${credit.data.precision}, expected 0`);
+    if (credit.data.business_id !== env.DODO_BUSINESS_ID) problems.push('credit type belongs to another business');
+  }
+  const products = {};
+  for (const [plan, id] of Object.entries(dodo.plans(env))) {
+    const p = await get(`/products/${id}`);
+    if (p.status !== 200) { problems.push(`${plan}: HTTP ${p.status}`); continue; }
+    const d = p.data;
+    const ce = (d.credit_entitlements || []).find(x => x.credit_entitlement_id === env.DODO_CREDIT_ID);
+    products[plan] = {
+      name: d.name, price: d.price.price / 100, recurring: d.is_recurring,
+      every: d.is_recurring ? `${d.price.payment_frequency_count} ${d.price.payment_frequency_interval}` : null,
+      credits: ce ? Number(ce.credits_amount) : 0, creditsExpireDays: ce ? ce.expires_after_days : null,
+      licenseKeys: d.license_key_enabled, activations: d.license_key_activations_limit,
+    };
+    if (!ce) problems.push(`${plan}: grants no video credits`);
+    if (!d.license_key_enabled) problems.push(`${plan}: license keys off — buyers cannot restore on another browser`);
+    if (d.is_recurring && !(d.price.payment_frequency_interval === 'Month' && d.price.payment_frequency_count === 1)) {
+      problems.push(`${plan}: bills every ${d.price.payment_frequency_count} ${d.price.payment_frequency_interval}, expected every 1 Month`);
+    }
+    if (plan === 'pack' && ce && ce.expires_after_days && ce.expires_after_days < 365) {
+      problems.push(`pack: credits expire after ${ce.expires_after_days} days, expected 365`);
+    }
+  }
+  return {
+    mode: env.DODO_MODE, business: env.DODO_BUSINESS_ID,
+    credit: credit.status === 200 ? { name: credit.data.name, precision: credit.data.precision,
+      overage: credit.data.overage_enabled, rollover: credit.data.rollover_enabled } : null,
+    products, problems, webhookSecretSet: Boolean(env.DODO_WEBHOOK_SECRET),
+  };
+}
+
+async function statsJson(env) {
+  const [daily, installs] = await Promise.all([
+    env.DB.prepare(`SELECT day, calls, paid_calls, hits, in_tokens, out_tokens, free_credits, paid_credits
+                    FROM daily_spend ORDER BY day DESC LIMIT 400`).all(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM usage WHERE key LIKE 'free:%' AND key LIKE '%' || ?1").bind(monthKey()).first(),
+  ]);
+
+  const rows = (daily.results || []).map(r => {
+    const p = priceOn(r.day);
+    return {
+      day: r.day, calls: (r.calls || 0) + (r.paid_calls || 0), hits: r.hits || 0,
+      in_tokens: r.in_tokens || 0, out_tokens: r.out_tokens || 0,
+      free_credits: r.free_credits || 0, paid_credits: r.paid_credits || 0,
+      cost: ((r.in_tokens || 0) * p.in + (r.out_tokens || 0) * p.out) / 1e6,
+    };
+  });
+  const sum = (list, f) => list.reduce((a, r) => a + r[f], 0);
+  const month = rows.filter(r => r.day.startsWith(monthKey()));
+  const today = rows.find(r => r.day === dayKey()) || { calls: 0, hits: 0, cost: 0, free_credits: 0, paid_credits: 0 };
+
+  return new Response(JSON.stringify({
+    today: { ...today, cap: (dailyCap(env, 'free') || 0) + (dailyCap(env, 'paid') || 0) },
+    month: { key: monthKey(), installs: installs ? installs.n : 0, cost: sum(month, 'cost') },
+    allTime: { calls: sum(rows, 'calls'), hits: sum(rows, 'hits'), cost: sum(rows, 'cost') },
+    daily: rows.slice(0, 30),
+    freeCredits: FREE_CREDITS,
+    fps: VIDEO_FPS,
+  }), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 }
 
 // Free: Gemini's countTokens reports what a request would cost without running it.
-async function countVideoTokens(videoId, endSec, apiKey, fps, model = MODEL) {
+async function countVideoTokens(videoId, endSec, apiKey, fps, model) {
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:countTokens?key=${apiKey}`,
     { method: 'POST', headers: { 'content-type': 'application/json' },
@@ -645,6 +1253,73 @@ async function countVideoTokens(videoId, endSec, apiKey, fps, model = MODEL) {
   return { totalTokens: body.totalTokens, byModality: body.promptTokensDetails || null };
 }
 
+// ── Counters (D1) ────────────────────────────────────────────────────────────
+
+function monthKey() {
+  const d = new Date();
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function nextMonthStart() {
+  const d = new Date();
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
+}
+
+function dayKey() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+// Free and paid calls draw on separate daily budgets, so free-tier abuse can
+// use up the free budget but never lock out paying customers.
+function dailyCap(env, pool = 'free') {
+  const cap = Number(pool === 'paid' ? env.DAILY_PAID_CAP : env.DAILY_CALL_CAP);
+  // Fail closed. A missing or malformed value used to read as "no cap at all",
+  // so one bad deploy silently removed the only global bound on spend.
+  return Number.isFinite(cap) && cap > 0 ? Math.floor(cap) : null;
+}
+
+// Claims n units against a monthly limit and returns the new count, or null
+// when that would pass the limit. The conditional upsert makes claiming and
+// checking one indivisible step, so concurrent callers cannot all win.
+async function reserve(env, prefix, limit, n = 1) {
+  if (n > limit) return null;
+  const row = await env.DB.prepare(
+    `INSERT INTO usage (key, count, updated_at) VALUES (?1, ?4, ?2)
+     ON CONFLICT(key) DO UPDATE SET count = count + ?4, updated_at = ?2
+     WHERE usage.count + ?4 <= ?3
+     RETURNING count`
+  ).bind(`${prefix}:${monthKey()}`, Date.now(), limit, n).first();
+  return row ? row.count : null;
+}
+
+async function refund(env, prefix, n = 1) {
+  await env.DB.prepare('UPDATE usage SET count = MAX(0, count - ?3), updated_at = ?1 WHERE key = ?2')
+    .bind(Date.now(), `${prefix}:${monthKey()}`, n).run();
+}
+
+// true when a slot was taken, false at the cap, 'unset' when the cap is
+// missing (which refuses, like the cap).
+async function reserveDaily(env, day, pool = 'free') {
+  const cap = dailyCap(env, pool);
+  if (cap === null) return 'unset';
+  const col = pool === 'paid' ? 'paid_calls' : 'calls';
+  const row = await env.DB.prepare(
+    `INSERT INTO daily_spend (day, ${col}) VALUES (?1, 1)
+     ON CONFLICT(day) DO UPDATE SET ${col} = ${col} + 1
+     WHERE daily_spend.${col} < ?2
+     RETURNING ${col}`
+  ).bind(day, cap).first();
+  return Boolean(row);
+}
+
+async function recordTokens(env, day, meter) {
+  if (!meter || (!meter.in && !meter.out)) return;
+  await env.DB.prepare(
+    `INSERT INTO daily_spend (day, calls, in_tokens, out_tokens) VALUES (?1, 0, ?2, ?3)
+     ON CONFLICT(day) DO UPDATE SET in_tokens = in_tokens + ?2, out_tokens = out_tokens + ?3`
+  ).bind(day, meter.in, meter.out).run();
+}
+
 async function bumpHit(env) {
   await env.DB.prepare(
     `INSERT INTO daily_spend (day, calls, hits) VALUES (?1, 0, 1)
@@ -652,13 +1327,14 @@ async function bumpHit(env) {
   ).bind(dayKey()).run();
 }
 
-async function refundDaily(env, day) {
-  await env.DB.prepare('UPDATE daily_spend SET calls = calls - 1 WHERE day = ? AND calls > 0')
+async function refundDaily(env, day, pool = 'free') {
+  const col = pool === 'paid' ? 'paid_calls' : 'calls';
+  await env.DB.prepare(`UPDATE daily_spend SET ${col} = ${col} - 1 WHERE day = ? AND ${col} > 0`)
     .bind(day).run();
 }
 
 // A refund that throws must not mask the original failure, and a failed refund
-// only ever over-counts — which costs a user a call, not the owner a bill.
+// only ever over-counts — which costs a user a credit, not the owner a bill.
 async function release(fns) {
   const results = await Promise.allSettled(fns.map(fn => fn()));
   for (const r of results) {
@@ -687,11 +1363,17 @@ function allowedOrigin(origin, env) {
   return allowlist(env).includes(origin);
 }
 
+async function digest(env, purpose, value) {
+  const data = new TextEncoder().encode(`${env.IP_SALT || 'salt'}:${purpose}:${value}`);
+  const d = await crypto.subtle.digest('SHA-256', data);
+  return [...new Uint8Array(d)].slice(0, 16).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
 // Raw IPs are never stored — only a salted hash, and only as a rate-limit key.
 async function hashIp(ip, env) {
   const data = new TextEncoder().encode(`${env.IP_SALT || 'salt'}:${ipBucket(ip)}`);
-  const digest = await crypto.subtle.digest('SHA-256', data);
-  return [...new Uint8Array(digest)].slice(0, 12).map(b => b.toString(16).padStart(2, '0')).join('');
+  const d = await crypto.subtle.digest('SHA-256', data);
+  return [...new Uint8Array(d)].slice(0, 12).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
 // ISPs delegate a whole /64 to a single customer, so keying on the full IPv6
@@ -729,95 +1411,3 @@ function json(payload, status, origin, env, extra) {
     headers: { 'content-type': 'application/json', ...corsHeaders(origin, env), ...(extra || {}) },
   });
 }
-
-// ── Dashboard ────────────────────────────────────────────────────────────────
-// Served from the Worker rather than a static host because it has to reach D1,
-// and because gating it on the same secret keeps spend data off the open web.
-const DASHBOARD_HTML = `<!doctype html><html lang="en"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Roughcut — consumption</title>
-<style>
-:root{--bg:#0A0E0C;--surf:#121815;--line:#26332D;--hair:#1B2521;
---tx:#E6EEE9;--mut:#9AAAA2;--dim:#6C7C74;--em:#10B981;--em2:#6EE7B7;--gold:#D9B75C;--red:#E8615C;
---mono:ui-monospace,SFMono-Regular,Menlo,monospace}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--tx);
-font:400 14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
-.wrap{max-width:860px;margin:0 auto;padding:36px 24px 80px}
-h1{font-size:20px;font-weight:650;margin:0 0 4px;letter-spacing:-.01em}
-.sub{color:var(--dim);font-family:var(--mono);font-size:11px;margin:0 0 28px}
-.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:28px}
-.card{background:var(--surf);border:1px solid var(--line);border-radius:10px;padding:14px 15px}
-.k{font-family:var(--mono);font-size:9.5px;letter-spacing:.11em;text-transform:uppercase;color:var(--dim);margin-bottom:7px}
-.v{font-size:23px;font-weight:650;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
-.v.em{color:var(--em2)} .v.gold{color:var(--gold)} .v.red{color:var(--red)}
-.n{font-size:11px;color:var(--dim);margin-top:3px;font-family:var(--mono)}
-h2{font-size:11px;font-family:var(--mono);letter-spacing:.11em;text-transform:uppercase;
-color:var(--dim);margin:0 0 12px;display:flex;align-items:center;gap:10px}
-h2::after{content:"";flex:1;height:1px;background:var(--hair)}
-table{width:100%;border-collapse:collapse;font-size:13px}
-th{text-align:right;font-family:var(--mono);font-size:9.5px;letter-spacing:.1em;text-transform:uppercase;
-color:var(--dim);padding:0 0 8px;border-bottom:1px solid var(--line)}
-th:first-child,td:first-child{text-align:left}
-td{padding:9px 0;border-bottom:1px solid var(--hair);text-align:right;
-font-variant-numeric:tabular-nums;color:var(--mut)}
-td:first-child{font-family:var(--mono);font-size:12px;color:var(--tx)}
-tr:last-child td{border-bottom:none}
-.bar{height:4px;border-radius:99px;background:#070A09;overflow:hidden;margin-top:8px}
-.fill{height:100%;background:var(--em);border-radius:99px}
-.fill.warn{background:var(--gold)} .fill.over{background:var(--red)}
-.foot{margin-top:28px;padding-top:16px;border-top:1px solid var(--hair);
-font-size:12px;color:var(--dim);line-height:1.7}
-.err{color:var(--red);font-family:var(--mono);font-size:12px}
-@media(max-width:640px){.grid{grid-template-columns:1fr 1fr}}
-</style></head><body><div class="wrap">
-<h1>Consumption</h1>
-<p class="sub" id="stamp">loading…</p>
-<div class="grid" id="cards"></div>
-<h2>Last 30 days</h2>
-<table><thead><tr><th>Day</th><th>Paid calls</th><th>Cache hits</th><th>Hit rate</th><th>Est. cost</th></tr></thead>
-<tbody id="rows"></tbody></table>
-<p class="foot" id="foot"></p>
-</div><script>
-const q = new URLSearchParams(location.search).get('k');
-const pct = (h, c) => (h + c) === 0 ? 0 : Math.round(h / (h + c) * 100);
-const money = n => '$' + n.toFixed(2);
-
-fetch('/admin/stats?k=' + encodeURIComponent(q))
-  .then(r => r.ok ? r.json() : Promise.reject(r.status))
-  .then(d => {
-    const capPct = d.today.cap ? Math.round(d.today.calls / d.today.cap * 100) : 0;
-    const capClass = capPct >= 90 ? 'over' : capPct >= 60 ? 'warn' : '';
-    document.getElementById('stamp').textContent =
-      'month ' + d.month.key + ' · refreshed ' + new Date().toISOString().slice(11, 16) + ' UTC';
-
-    document.getElementById('cards').innerHTML = [
-      ['Paid calls today', d.today.calls, capClass === 'over' ? 'red' : '',
-        d.today.cap ? d.today.calls + ' of ' + d.today.cap + ' cap' : 'no cap set',
-        d.today.cap ? '<div class="bar"><div class="fill ' + capClass + '" style="width:' + Math.min(100, capPct) + '%"></div></div>' : ''],
-      ['Est. cost today', money(d.today.costEstimate), 'gold', 'at $' + d.estCostPerCall + '/call', ''],
-      ['Cache hit rate', pct(d.allTime.hits, d.allTime.calls) + '%', 'em',
-        d.allTime.hits.toLocaleString() + ' hits all time', ''],
-      ['Installs this month', d.month.installs, '', d.freePerMonth + ' free each', ''],
-    ].map(([k, v, cls, note, extra]) =>
-      '<div class="card"><div class="k">' + k + '</div><div class="v ' + cls + '">' + v + '</div>' +
-      '<div class="n">' + note + '</div>' + extra + '</div>').join('');
-
-    document.getElementById('rows').innerHTML = d.daily.length
-      ? d.daily.map(r =>
-          '<tr><td>' + r.day + '</td><td>' + r.calls + '</td><td>' + r.hits + '</td><td>' +
-          pct(r.hits, r.calls) + '%</td><td>' + money(r.calls * d.estCostPerCall) + '</td></tr>').join('')
-      : '<tr><td colspan="5" style="color:var(--dim)">No activity recorded yet.</td></tr>';
-
-    document.getElementById('foot').textContent =
-      'All time: ' + d.allTime.calls.toLocaleString() + ' paid calls, ' +
-      d.allTime.hits.toLocaleString() + ' served from cache, roughly ' +
-      money(d.allTime.costEstimate) + ' spent. Cost is an upper-bound estimate — ' +
-      'text-only synthesis costs far less than video analysis.';
-  })
-  .catch(e => {
-    document.getElementById('stamp').className = 'err';
-    document.getElementById('stamp').textContent =
-      e === 404 ? 'Not found — check the k= token in the URL.' : 'Could not load stats (' + e + ').';
-  });
-</script></body></html>`;

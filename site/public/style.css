@@ -33,14 +33,14 @@ background:var(--em-t);border:1px solid var(--em-e);color:var(--em2);text-decora
 .card{background:var(--surf);border:1px solid var(--line);border-radius:12px;padding:20px}
 .card h3{margin-top:0}
 .card p{font-size:15px;margin:0}
-.price{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:20px}
+.price{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:20px}
 .plan{background:var(--surf);border:1px solid var(--line);border-radius:12px;padding:22px}
 .plan.pro{background:var(--gold-t);border-color:var(--gold-e)}
 .plan .name{font-family:var(--mono);font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
 .plan.pro .name{color:var(--gold2)}
 .plan .amt{font-family:var(--display);font-size:38px;font-weight:600;margin:6px 0 2px}
 .plan.pro .amt{color:var(--gold2)}
-.plan .per{font-size:13px;color:var(--dim);margin-bottom:14px}
+.plan .per{font-size:13px;color:var(--dim)}
 .plan ul{padding-left:18px;margin:0}
 .plan li{font-size:14.5px;margin-bottom:5px}
 .note{background:var(--surf);border:1px solid var(--line);border-radius:10px;padding:16px 18px;font-size:15px;margin:20px 0}

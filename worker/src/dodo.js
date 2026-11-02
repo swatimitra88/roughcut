@@ -1,0 +1,220 @@
+// Dodo Payments client. Everything that touches money or a customer record goes
+// through here, so the rest of the Worker never builds a Dodo URL itself.
+//
+// Credits live in Dodo, not in our database: Dodo grants them when a plan
+// renews or a pack is bought, and we debit them per video. That keeps one
+// source of truth for a balance a customer paid for.
+
+export function dodoBase(env) {
+  return env.DODO_MODE === 'live' ? 'https://live.dodopayments.com' : 'https://test.dodopayments.com';
+}
+
+// "starter=pdt_...,pack=pdt_..." in wrangler.toml, so switching to live mode
+// is a config change rather than a code change.
+export function plans(env) {
+  const out = {};
+  for (const pair of String(env.DODO_PRODUCTS || '').split(',')) {
+    const [name, id] = pair.split('=').map(s => s && s.trim());
+    if (name && id) out[name] = id;
+  }
+  return out;
+}
+
+export function planForProduct(env, productId) {
+  const entry = Object.entries(plans(env)).find(([, id]) => id === productId);
+  return entry ? entry[0] : null;
+}
+
+export const ONE_TIME_PLANS = new Set(['pack']);
+
+// Never throws. A dropped connection comes back as status 0, so callers that
+// hold a customer's money can always decide what to do instead of unwinding
+// past their refund logic.
+async function call(env, method, path, body, auth = true) {
+  try {
+    const res = await fetch(`${dodoBase(env)}${path}`, {
+      method,
+      headers: {
+        ...(auth ? { Authorization: `Bearer ${env.DODO_API_KEY}` } : {}),
+        ...(body ? { 'content-type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text.slice(0, 300) }; }
+    return { status: res.status, data };
+  } catch (err) {
+    console.error('dodo unreachable', method, path.split('/')[1], err && err.message);
+    return { status: 0, data: null };
+  }
+}
+
+// Worth one more try with the same idempotency key: the first attempt may or
+// may not have landed, and the key makes a second landing impossible.
+const retryable = (s) => s === 0 || s === 429 || s >= 500;
+
+const ledgerPath = (env, customerId) =>
+  `/credit-entitlements/${env.DODO_CREDIT_ID}/balances/${customerId}/ledger-entries`;
+
+// Returns { ok, balance } or { ok:false, reason }. A reused idempotency key
+// means this exact debit already landed, so it counts as success.
+export async function debit(env, customerId, amount, idempotencyKey, metadata) {
+  const body = {
+    entry_type: 'debit',
+    amount: String(amount),
+    idempotency_key: idempotencyKey,
+    reason: 'Roughcut video analysis',
+    metadata: metadata || null,
+  };
+  let r = await call(env, 'POST', ledgerPath(env, customerId), body);
+  if (retryable(r.status)) r = await call(env, 'POST', ledgerPath(env, customerId), body);
+
+  if (r.status === 201 || r.status === 200) return { ok: true, balance: Number(r.data.balance_after) };
+  if (r.status === 409) return { ok: true, balance: null, replay: true };
+  // Dodo answers 400 for both "insufficient balance" and a malformed body, and
+  // our body is fixed, so a 400 here is read as "not enough credits". A 404 is
+  // a customer who has never been granted any.
+  if (r.status === 400 || r.status === 404) {
+    console.error('dodo debit refused', r.status, JSON.stringify(r.data).slice(0, 300));
+    return { ok: false, reason: 'insufficient' };
+  }
+  console.error('dodo debit failed', r.status, JSON.stringify(r.data).slice(0, 300));
+  return { ok: false, reason: 'unavailable' };
+}
+
+// A refund is a new grant rather than a reversal of the debit. It is given no
+// expiry: capping it at 30 days quietly voided refunds on one-year pack
+// credits, because Dodo spends the oldest grant first.
+export async function credit(env, customerId, amount, idempotencyKey, reason) {
+  const body = { entry_type: 'credit', amount: String(amount), idempotency_key: idempotencyKey, reason };
+  let r = await call(env, 'POST', ledgerPath(env, customerId), body);
+  if (retryable(r.status)) r = await call(env, 'POST', ledgerPath(env, customerId), body);
+  if (r.status === 201 || r.status === 200) return { ok: true, balance: Number(r.data.balance_after) };
+  if (r.status === 409) return { ok: true, balance: null };
+  console.error('dodo credit failed', r.status, JSON.stringify(r.data).slice(0, 300));
+  return { ok: false };
+}
+
+// null means "could not ask", which callers must not show as zero.
+export async function balance(env, customerId) {
+  const r = await call(env, 'GET', `/credit-entitlements/${env.DODO_CREDIT_ID}/balances/${customerId}`);
+  if (r.status === 200) return Number(r.data.balance) || 0;
+  if (r.status === 404) return 0;
+  console.error('dodo balance failed', r.status);
+  return null;
+}
+
+export async function createCheckout(env, { productId, nonce, customerId }) {
+  const r = await call(env, 'POST', '/checkouts', {
+    product_cart: [{ product_id: productId, quantity: 1 }],
+    // The nonce, not the install id, is what travels through Dodo. It only
+    // means something to our database, so a leaked payment record cannot be
+    // used to spend anyone's credits.
+    metadata: { rc: nonce },
+    ...(customerId
+      ? { customer: { customer_id: customerId } }
+      // By default Dodo files a payment under any existing customer with the
+      // same email. Typing someone else's email at checkout would then link
+      // this browser to that person's credits. A first purchase from a
+      // browser always starts a customer of its own.
+      : { feature_flags: { always_create_new_customer: true } }),
+    return_url: env.CHECKOUT_RETURN_URL || 'https://rough-cut.in/thanks',
+  });
+  if ((r.status === 200 || r.status === 201) && r.data && r.data.checkout_url) {
+    return { url: r.data.checkout_url, sessionId: r.data.session_id || null };
+  }
+  console.error('dodo checkout failed', r.status, JSON.stringify(r.data).slice(0, 300));
+  return null;
+}
+
+export async function portalLink(env, customerId) {
+  const r = await call(env, 'POST', `/customers/${customerId}/customer-portal/session`);
+  if ((r.status === 200 || r.status === 201) && r.data) return r.data.link || null;
+  console.error('dodo portal failed', r.status);
+  return null;
+}
+
+// Public endpoint: Dodo does not want our API key on it. Each successful call
+// uses one of the key's activations, so callers must not retry it blindly.
+export async function activateLicense(env, licenseKey, instanceName) {
+  const r = await call(env, 'POST', '/licenses/activate', { license_key: licenseKey, name: instanceName }, false);
+  if (r.status === 201 || r.status === 200) return { ok: true, data: r.data };
+  if (r.status === 422) return { ok: false, reason: 'KEY_LIMIT' };
+  if (r.status === 403) return { ok: false, reason: 'KEY_INACTIVE' };
+  if (r.status === 404) return { ok: false, reason: 'KEY_NOT_FOUND' };
+  console.error('dodo activate failed', r.status);
+  return { ok: false, reason: 'BILLING_UNAVAILABLE' };
+}
+
+export async function deactivateLicense(env, licenseKey, instanceId) {
+  const r = await call(env, 'POST', '/licenses/deactivate',
+    { license_key: licenseKey, license_key_instance_id: instanceId }, false);
+  return r.status === 200 || r.status === 201 || r.status === 204;
+}
+
+// Which payment or subscription a key was issued for. Marked deprecated by
+// Dodo, so it is kept to this one call site.
+export async function licenseOrigin(env, licenseKeyId) {
+  const r = await call(env, 'GET', `/license_keys/${licenseKeyId}`);
+  if (r.status !== 200 || !r.data) return null;
+  return {
+    customerId: r.data.customer_id || null,
+    paymentId: r.data.payment_id || null,
+    subscriptionId: r.data.subscription_id || null,
+  };
+}
+
+// ── Webhooks (Standard Webhooks spec, which Dodo follows) ────────────────────
+
+const TOLERANCE_SECONDS = 5 * 60;
+
+export async function verifyWebhook(secret, headers, rawBody) {
+  const id = headers.get('webhook-id');
+  const ts = headers.get('webhook-timestamp');
+  const sigHeader = headers.get('webhook-signature');
+  if (!secret || !id || !ts || !sigHeader) return false;
+
+  // Stale or future-dated deliveries are refused so a captured request cannot
+  // be replayed later.
+  const now = Math.floor(Date.now() / 1000);
+  const tsNum = Number(ts);
+  if (!Number.isFinite(tsNum) || Math.abs(now - tsNum) > TOLERANCE_SECONDS) return false;
+
+  let keyBytes;
+  try {
+    keyBytes = base64ToBytes(secret.startsWith('whsec_') ? secret.slice(6) : secret);
+  } catch {
+    console.error('webhook secret is not base64');
+    return false;
+  }
+  const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${id}.${ts}.${rawBody}`));
+  const expected = bytesToBase64(new Uint8Array(mac));
+
+  // The header can carry several signatures during a secret rotation.
+  return sigHeader.split(' ').some(part => {
+    const [version, sig] = part.split(',');
+    return version === 'v1' && sig && timingSafeEqual(sig, expected);
+  });
+}
+
+function timingSafeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function bytesToBase64(bytes) {
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+}

@@ -1,5 +1,19 @@
 const LIBRARY_KEY = 'library';
-const MAX_ENTRIES = 200;
+const MAX_ENTRIES = 500;
+
+// Every summary cost a credit, so only the oldest loose ones age out: a video
+// the user filed into a collection was kept on purpose, and the one just
+// written was paid for this minute. If nothing else is evictable the library
+// runs over the cap rather than lose either.
+function prune(library, keepId) {
+  const excess = Object.keys(library).length - MAX_ENTRIES;
+  if (excess <= 0) return;
+  Object.keys(library)
+    .filter(id => id !== keepId && !library[id].collectionId)
+    .sort((a, b) => (library[a].savedAt || 0) - (library[b].savedAt || 0))
+    .slice(0, excess)
+    .forEach(id => { delete library[id]; });
+}
 
 export async function saveToLibrary(entry) {
   const { [LIBRARY_KEY]: library = {} } = await chrome.storage.local.get(LIBRARY_KEY);
@@ -15,12 +29,7 @@ export async function saveToLibrary(entry) {
     savedAt: Date.now(),
   };
 
-  const ids = Object.keys(library);
-  if (ids.length > MAX_ENTRIES) {
-    const oldest = ids.sort((a, b) => library[a].savedAt - library[b].savedAt)[0];
-    delete library[oldest];
-  }
-
+  prune(library, entry.videoId);
   await chrome.storage.local.set({ [LIBRARY_KEY]: library });
 }
 
@@ -57,16 +66,19 @@ export function relativeTime(ts) {
 // Chapters and clips can be generated without a summary, so this creates the
 // entry when absent rather than assuming one already exists.
 export async function updateLibraryEntry(meta, patch) {
-  const { [LIBRARY_KEY]: library = {} } = await chrome.storage.local.get(LIBRARY_KEY);
+  const { [LIBRARY_KEY]: library = {}, queue = {} } = await chrome.storage.local.get([LIBRARY_KEY, 'queue']);
   const existing = library[meta.videoId] || {
     videoId: meta.videoId,
     title: meta.title,
     channel: meta.channel,
     thumbnail: meta.thumbnail,
     url: meta.url,
-    collectionId: null,
+    // A queued video keeps the collection it was filed in. The watch-page panel
+    // knows nothing of collections, so the queue entry is the source there.
+    collectionId: meta.collectionId || queue[meta.videoId]?.collectionId || null,
   };
 
   library[meta.videoId] = { ...existing, ...patch, savedAt: Date.now() };
+  prune(library, meta.videoId);
   await chrome.storage.local.set({ [LIBRARY_KEY]: library });
 }

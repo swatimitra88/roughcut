@@ -1,11 +1,23 @@
 import { saveToLibrary, getFromLibrary, updateLibraryEntry } from './lib/library.js';
 import { addToQueue, isQueued, removeFromQueue } from './lib/collections.js';
+import { PLANS, creditsFor } from './lib/api.js';
 
 const SIDEBAR_ID = 'yt-summarizer-sidebar';
 
 function getVideoId() {
   return new URLSearchParams(location.search).get('v');
 }
+
+// /live_chat popouts and /redirect links also carry a v param; only a real
+// watch page gets the panel.
+function isWatchPage() {
+  return location.pathname === '/watch' && Boolean(getVideoId());
+}
+
+// Two copies of this script can share a page (see alreadyRunning). Each marks
+// what it has hooked with its own token, so a fresh copy re-hooks what an
+// orphaned one left behind instead of trusting its mark.
+const COPY_TOKEN = Math.random().toString(36).slice(2);
 
 function getVideoMeta() {
   const videoId = getVideoId();
@@ -25,9 +37,16 @@ function getVideoMeta() {
   };
 }
 
-function injectSidebar() {
-  if (document.getElementById(SIDEBAR_ID)) return;
+// Building is async (it waits for YouTube's column), so a second caller during
+// that wait joins the first build instead of starting another panel.
+let building = null;
+function ensureSidebar() {
+  if (document.getElementById(SIDEBAR_ID)) return Promise.resolve();
+  if (!building) building = buildSidebar().finally(() => { building = null; });
+  return building;
+}
 
+async function buildSidebar() {
   const sidebar = document.createElement('div');
   sidebar.id = SIDEBAR_ID;
   sidebar.innerHTML = `
@@ -55,16 +74,14 @@ function injectSidebar() {
     <div id="yt-sum-body">
       <!-- Idle -->
       <section id="yt-sum-idle" class="yt-sum-view">
-        <div class="yt-sum-hero">
-          <p class="yt-sum-hero-sub">Key points, chapters, and clip-worthy moments from this video.</p>
-        </div>
-        <button id="yt-sum-btn" class="yt-sum-primary">Generate summary</button>
+        <button id="yt-sum-btn" class="yt-sum-primary">Summarize</button>
+        <div class="yt-sum-idle-row">
         <button id="yt-sum-find-clips" class="yt-sum-secondary yt-sum-save">
           <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M2.5 4.2h11v7.6h-11z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
             <path d="M6.4 6.6v2.8l2.6-1.4z" fill="currentColor"/>
           </svg>
-          <span>Find clips for shorts</span>
+          <span>Find clips</span>
         </button>
         <button id="yt-sum-save" class="yt-sum-secondary yt-sum-save">
           <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -73,6 +90,7 @@ function injectSidebar() {
           </svg>
           <span id="yt-sum-save-label">Save for later</span>
         </button>
+        </div>
         <p id="yt-sum-usage" class="yt-sum-foot-note"></p>
       </section>
 
@@ -92,6 +110,7 @@ function injectSidebar() {
           <span class="yt-sum-pulse"></span>
           <span id="yt-sum-loading-label">Analyzing</span>
         </p>
+        <p id="yt-sum-loading-note" class="yt-sum-loading-note" hidden></p>
       </section>
 
       <!-- Result -->
@@ -104,8 +123,8 @@ function injectSidebar() {
 
         <div id="yt-sum-panel-summary" class="yt-sum-panel">
         <div id="yt-sum-summary-empty" class="yt-sum-panel-cta" hidden>
-          <p class="yt-sum-panel-cta-text">No summary generated for this video yet.</p>
-          <button id="yt-sum-summary-from-tab" class="yt-sum-secondary">Generate summary</button>
+          <p class="yt-sum-panel-cta-text">No summary yet.</p>
+          <button id="yt-sum-summary-from-tab" class="yt-sum-secondary">Summarize</button>
         </div>
         <div class="yt-sum-block">
           <p class="yt-sum-label">Key takeaways</p>
@@ -119,7 +138,7 @@ function injectSidebar() {
 
         <div id="yt-sum-panel-chapters" class="yt-sum-panel" hidden>
           <div id="yt-sum-chapters-idle" class="yt-sum-panel-cta">
-            <p class="yt-sum-panel-cta-text">Break this video into chapters with timestamps you can jump to.</p>
+            <p class="yt-sum-panel-cta-text">No chapters yet.</p>
             <button id="yt-sum-chapters-btn" class="yt-sum-secondary">Find chapters</button>
           </div>
           <div id="yt-sum-chapters-loading" class="yt-sum-panel-loading" hidden>
@@ -131,8 +150,10 @@ function injectSidebar() {
 
         <div id="yt-sum-panel-clips" class="yt-sum-panel" hidden>
           <div id="yt-sum-clips-idle" class="yt-sum-panel-cta">
-            <p class="yt-sum-panel-cta-text">Find the moments that work as standalone shorts, with a hook written for each.</p>
-            <p id="yt-sum-clips-hotspot-note" class="yt-sum-panel-cta-note" hidden></p>
+            <div class="yt-sum-panel-cta-copy">
+              <p class="yt-sum-panel-cta-text">No clips yet.</p>
+              <p id="yt-sum-clips-hotspot-note" class="yt-sum-panel-cta-note" hidden></p>
+            </div>
             <button id="yt-sum-clips-btn" class="yt-sum-secondary">Find clips</button>
           </div>
           <div id="yt-sum-clips-loading" class="yt-sum-panel-loading" hidden>
@@ -141,11 +162,15 @@ function injectSidebar() {
           <ol id="yt-sum-clips-list" hidden></ol>
           <p id="yt-sum-clips-error" class="yt-sum-panel-error" hidden></p>
         </div>
+        <div id="yt-sum-nudge" class="yt-sum-nudge" hidden>
+          <p id="yt-sum-nudge-text" class="yt-sum-nudge-text"></p>
+          <button id="yt-sum-nudge-go" class="yt-sum-secondary" type="button">Get more</button>
+        </div>
         <div class="yt-sum-saved-note">
           <svg width="12" height="12" viewBox="0 0 14 14" fill="none">
             <path d="M2 7.5l3.2 3.2L12 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
-          Saved to your library
+          Saved to library
         </div>
       </section>
 
@@ -158,23 +183,29 @@ function injectSidebar() {
               <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.6"/>
             </svg>
           </div>
-          <p class="yt-sum-state-title">Couldn't generate summary</p>
+          <p class="yt-sum-state-title">Couldn't summarize</p>
           <p id="yt-sum-error-msg" class="yt-sum-state-sub"></p>
           <button id="yt-sum-retry" class="yt-sum-secondary">Try again</button>
         </div>
       </section>
 
-      <!-- Limit reached -->
+      <!-- Paywall -->
       <section id="yt-sum-upgrade" class="yt-sum-view" hidden>
         <div class="yt-sum-state">
-          <div class="yt-sum-state-icon pro">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-              <path d="M4 7l4 3 4-6 4 6 4-3-2 11H6L4 7z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
-            </svg>
-          </div>
-          <p class="yt-sum-state-title">Monthly limit reached</p>
+          <p id="yt-sum-upgrade-title" class="yt-sum-state-title">No videos left</p>
           <p id="yt-sum-upgrade-msg" class="yt-sum-state-sub"></p>
-          <button id="yt-sum-upgrade-btn" class="yt-sum-primary">Upgrade to Pro — $4/mo</button>
+          <div id="yt-sum-confirm" class="yt-sum-confirm" hidden>
+            <p class="yt-sum-loading-text"><span class="yt-sum-pulse"></span><span id="yt-sum-confirm-label">Confirming payment…</span></p>
+            <button id="yt-sum-confirm-again" class="yt-sum-secondary" type="button">Check again</button>
+          </div>
+          <div id="yt-sum-plans" class="yt-sum-plans"></div>
+          <p id="yt-sum-pack" class="yt-sum-pack" hidden></p>
+          <p id="yt-sum-plans-error" class="yt-sum-plans-error" hidden></p>
+          <p class="yt-sum-plans-note" title="A video over 15 minutes counts as 2. Plans renew monthly; cancel any time.">Videos over 15 min count as 2 · Cancel anytime</p>
+          <div class="yt-sum-plans-foot">
+            <button id="yt-sum-plans-back" class="yt-sum-ghost" type="button">Not now</button>
+            <button id="yt-sum-have-key" class="yt-sum-ghost yt-sum-have-key" type="button" title="Bought on another browser? Use the key from your receipt email.">Restore purchase</button>
+          </div>
         </div>
       </section>
 
@@ -182,7 +213,7 @@ function injectSidebar() {
 
     <!-- Footer actions -->
     <footer id="yt-sum-footer" hidden>
-      <p class="yt-sum-label">Ask follow-ups in</p>
+      <p class="yt-sum-label">Open in</p>
       <div id="yt-sum-open-in-btns">
         <button class="yt-sum-open-btn" data-ai="claude">Claude</button>
         <button class="yt-sum-open-btn" data-ai="gemini">Gemini</button>
@@ -192,28 +223,59 @@ function injectSidebar() {
         <button id="yt-sum-copy" class="yt-sum-ghost">Copy</button>
         <button id="yt-sum-export-txt" class="yt-sum-ghost">.txt</button>
         <button id="yt-sum-export-md" class="yt-sum-ghost">.md</button>
-        <button id="yt-sum-again" class="yt-sum-ghost" title="Regenerate">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none">
-            <path d="M20 11a8 8 0 10-2.3 5.7M20 5v6h-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-        </button>
       </div>
     </footer>
   `;
-  mount(sidebar);
-  injectReopenButton(sidebar);
   attachEvents(sidebar);
-  updateUsageDisplay();
+
+  // Nothing is shown until YouTube has drawn its right-hand column. Mounting
+  // straight away put a full-size floating panel on screen that then jumped
+  // into the column a moment later.
+  const column = await waitForColumn(6000);
+  // An extension update during the wait orphans this copy; the fresh copy
+  // builds its own panel.
+  if (!chrome.runtime?.id) return;
+  if (!isWatchPage() || document.getElementById(SIDEBAR_ID)) return;
+  mount(sidebar, columnUsable(column) ? column : null);
+  injectReopenButton(sidebar);
+  paintCost();
   restoreFromLibrary();
 }
 
+function findColumn() {
+  return document.querySelector('#secondary-inner') || document.querySelector('#secondary');
+}
+
+// In YouTube's one-column layout (narrow windows) #secondary is still in the
+// DOM but display:none, and a panel mounted there is invisible with no reopen
+// tab. Only a column that is actually drawn counts.
+function columnUsable(column) {
+  if (!column) return false;
+  return Boolean(document.querySelector('ytd-watch-flexy')?.hasAttribute('is-two-columns_'))
+    || column.offsetParent !== null;
+}
+
+function waitForColumn(timeoutMs) {
+  const now = findColumn();
+  if (now) return Promise.resolve(now);
+  return new Promise(resolve => {
+    const done = (col) => { obs.disconnect(); clearTimeout(timer); resolve(col); };
+    const obs = new MutationObserver(() => { const col = findColumn(); if (col) done(col); });
+    obs.observe(document.documentElement, { childList: true, subtree: true });
+    // Some layouts never draw the column (very narrow windows). Float there.
+    const timer = setTimeout(() => done(null), timeoutMs);
+  });
+}
+
 // Prefer YouTube's own right-hand column so the panel flows with the page
-// instead of covering it. That column is absent on some layouts (theater mode,
-// narrow windows), so fall back to a floating panel.
-function mount(sidebar) {
-  const column = document.querySelector('#secondary-inner') || document.querySelector('#secondary');
+// instead of covering it. That column is absent on some layouts (narrow
+// windows), so fall back to a floating panel.
+function mount(sidebar, column) {
   const inline = Boolean(column);
   if (inline) {
+    // A floating panel closed to its tab would otherwise stay display:none in
+    // the column, where there is no tab to bring it back.
+    sidebar.classList.remove('yt-sum-hidden');
     sidebar.classList.add('yt-sum-inline');
     column.insertBefore(sidebar, column.firstChild);
   } else {
@@ -241,19 +303,43 @@ function reclaimTopSlot() {
 }
 
 // YouTube rebuilds the secondary column across SPA navigations, which detaches
-// the panel. Re-home it when that happens rather than rebuilding from scratch.
+// the panel, and hides it when the window narrows. Re-home the panel when
+// either happens rather than rebuilding from scratch.
 function remountIfDetached() {
+  // An orphaned copy's observers keep firing; the panel is no longer its to move.
+  if (!chrome.runtime?.id) {
+    columnWatcher.disconnect();
+    layoutWatcher.disconnect();
+    return;
+  }
   const sidebar = document.getElementById(SIDEBAR_ID);
   if (!sidebar) return;
-  const column = document.querySelector('#secondary-inner') || document.querySelector('#secondary');
-  if (column && sidebar.parentElement !== column) mount(sidebar);
+  watchLayout();
+  const column = findColumn();
+  if (columnUsable(column)) {
+    if (sidebar.parentElement !== column) mount(sidebar, column);
+  } else if (sidebar.classList.contains('yt-sum-inline')) {
+    mount(sidebar, null);
+  }
+}
+
+// The switch between one and two columns shows up only as this attribute
+// on ytd-watch-flexy, so the panel follows it between the column and floating.
+let layoutTarget = null;
+const layoutWatcher = new MutationObserver(() => remountIfDetached());
+function watchLayout() {
+  const flexy = document.querySelector('ytd-watch-flexy');
+  if (!flexy || flexy === layoutTarget) return;
+  layoutWatcher.disconnect();
+  layoutWatcher.observe(flexy, { attributes: true, attributeFilter: ['is-two-columns_'] });
+  layoutTarget = flexy;
 }
 
 function injectReopenButton(sidebar) {
   if (document.getElementById('yt-sum-reopen')) return;
   const btn = document.createElement('button');
   btn.id = 'yt-sum-reopen';
-  btn.title = 'Open summary';
+  btn.title = 'Open Roughcut';
   btn.innerHTML = `
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
       <path d="M12 3l1.9 5.3L19 10l-5.1 1.7L12 17l-1.9-5.3L5 10l5.1-1.7L12 3z" fill="currentColor"/>
@@ -283,25 +369,30 @@ function attachEvents(sidebar) {
       sidebar.classList.remove('yt-sum-collapsed');
     }
   });
-  sidebar.querySelector('#yt-sum-btn').addEventListener('click', startSummarize);
+  sidebar.querySelector('#yt-sum-btn').addEventListener('click', () => runAnalysis('summary'));
   sidebar.querySelector('#yt-sum-save').addEventListener('click', toggleSaveForLater);
-  sidebar.querySelector('#yt-sum-find-clips').addEventListener('click', openClipsDirect);
-  sidebar.querySelector('#yt-sum-summary-from-tab').addEventListener('click', () => startSummarize());
-  sidebar.querySelector('#yt-sum-again').addEventListener('click', () => startSummarize(true));
-  sidebar.querySelector('#yt-sum-retry').addEventListener('click', () => startSummarize(true));
-  sidebar.querySelector('#yt-sum-copy').addEventListener('click', copySummary);
+  sidebar.querySelector('#yt-sum-find-clips').addEventListener('click', () => runAnalysis('clips'));
+  sidebar.querySelector('#yt-sum-summary-from-tab').addEventListener('click', () => runAnalysis('summary'));
+  sidebar.querySelector('#yt-sum-retry').addEventListener('click', () => runAnalysis(lastFocus));
+  sidebar.querySelector('#yt-sum-copy').addEventListener('click', copyCurrent);
   sidebar.querySelector('#yt-sum-export-txt').addEventListener('click', () => exportSummary('txt'));
   sidebar.querySelector('#yt-sum-export-md').addEventListener('click', () => exportSummary('md'));
   sidebar.querySelectorAll('.yt-sum-tab').forEach(tab => {
     tab.addEventListener('click', () => selectTab(tab.dataset.tab));
   });
-  sidebar.querySelector('#yt-sum-chapters-btn').addEventListener('click', loadChapters);
-  sidebar.querySelector('#yt-sum-clips-btn').addEventListener('click', loadClips);
+  sidebar.querySelector('#yt-sum-chapters-btn').addEventListener('click', () => runAnalysis('chapters'));
+  sidebar.querySelector('#yt-sum-clips-btn').addEventListener('click', () => runAnalysis('clips'));
   sidebar.querySelectorAll('.yt-sum-open-btn').forEach(btn => {
     btn.addEventListener('click', () => openInAI(btn.dataset.ai));
   });
-  sidebar.querySelector('#yt-sum-upgrade-btn').addEventListener('click', () => {
-    chrome.runtime.sendMessage({ type: 'OPEN_UPGRADE_PAGE' });
+  sidebar.querySelector('#yt-sum-plans-back').addEventListener('click', () => showState(viewState));
+  sidebar.querySelector('#yt-sum-confirm-again').addEventListener('click', () => {
+    startConfirming();
+    checkPayment();
+  });
+  sidebar.querySelector('#yt-sum-nudge-go').addEventListener('click', () => showPlans());
+  sidebar.querySelector('#yt-sum-have-key').addEventListener('click', () => {
+    chrome.runtime.sendMessage({ type: 'OPEN_PLANS' });
   });
 }
 
@@ -310,13 +401,16 @@ async function restoreFromLibrary() {
   if (!videoId) return;
   try {
     const saved = await getFromLibrary(videoId);
-    if (!saved) return;
+    // A quick navigation would otherwise paint this video's result over the next.
+    if (!saved || getVideoId() !== videoId) return;
     if (saved.summary) {
       lastSummary = saved.summary;
       showResult(saved.summary);
     }
-    if (saved.chapters?.length) { renderChapters(saved.chapters); }
-    if (saved.clips?.length) { renderClips(saved.clips); }
+    lastChapters = saved.chapters || [];
+    lastClips = saved.clips || [];
+    if (lastChapters.length) { renderChapters(lastChapters); }
+    if (lastClips.length) { renderClips(lastClips); }
     if (!saved.summary && (saved.chapters?.length || saved.clips?.length)) {
       showState('result');
       paintSummaryPanel();
@@ -325,92 +419,492 @@ async function restoreFromLibrary() {
   } catch { /* ignore */ }
 }
 
-async function updateUsageDisplay() {
-  try {
-    const response = await chrome.runtime.sendMessage({ type: 'GET_USAGE' });
-    const el = document.getElementById('yt-sum-usage');
-    if (!el) return;
+// The player knows the length before anyone clicks, so the cost can be shown
+// up front. During an ad the <video> element is the ad, so it is not trusted;
+// the server measures what it watched and settles the difference either way.
+function videoDuration() {
+  const player = document.querySelector('#movie_player');
+  if (player && player.classList.contains('ad-showing')) return null;
+  const v = document.querySelector('#movie_player video') || document.querySelector('video');
+  if (v && Number.isFinite(v.duration) && v.duration > 0) return Math.round(v.duration);
+  const label = document.querySelector('.ytp-time-duration')?.textContent?.trim() || '';
+  const parts = label.split(':').map(Number);
+  if (parts.length < 2 || parts.some(n => !Number.isFinite(n))) return null;
+  return parts.reduce((acc, n) => acc * 60 + n, 0) || null;
+}
 
-    // Nothing to say when the user is on their own key or on Pro — the count
-    // only matters while a free allowance is being spent down.
-    if (response?.isPro || response?.remaining == null) {
-      el.textContent = '';
-    } else {
-      el.textContent = `${response.remaining} of 5 free summaries left`;
-    }
+// One unit everywhere: videos. A long video "counts as 2" rather than costing
+// a second unit of some other currency.
+function videoWord(n) {
+  return `${n} video${n === 1 ? '' : 's'}`;
+}
+
+async function paintCost() {
+  const el = document.getElementById('yt-sum-usage');
+  if (!el) return;
+  let acct;
+  try { acct = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' }); } catch { return; }
+  if (!acct) return;
+
+  const duration = videoDuration();
+  const n = creditsFor(duration);
+  const num = (v) => {
+    const s = document.createElement('span');
+    s.className = 'yt-sum-n';
+    s.textContent = String(v);
+    return s;
+  };
+
+  // A receipt line: what this video costs on the left, what is left on the right.
+  const cost = document.createElement('span');
+  cost.className = 'yt-sum-usage-side';
+  cost.title = 'Over 15 min counts as 2';
+  // No length yet (an ad is playing, or the player has not loaded): either
+  // price is possible, so neither is promised.
+  if (duration === null) {
+    cost.append(num('1–2'), ' videos');
+  } else if (n === 2) {
+    // One inline run: the side is a flex row, which would trim the spaces
+    // around a numeral sitting mid-phrase.
+    const run = document.createElement('span');
+    run.className = 'yt-sum-usage-run';
+    run.append('Counts as ', num(2), ' · over 15 min');
+    cost.append(run);
+  } else {
+    cost.append(num(1), ' video');
+  }
+
+  const left = document.createElement('span');
+  left.className = 'yt-sum-usage-side';
+  const have = spendable(acct);
+  if (acct.linked) left.append(num(have === null ? '…' : have), ' left');
+  else left.append(num(acct.free), ` of ${acct.freeLimit || 3} free`);
+  // The offer appears next to the count only once the count is low enough to
+  // matter — before that it would just be noise on every video.
+  if (isLow(acct)) {
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'yt-sum-more';
+    more.textContent = 'Get more';
+    more.addEventListener('click', () => showPlans());
+    left.append(more);
+  }
+
+  el.textContent = '';
+  el.append(cost, left);
+}
+
+// The most one video can draw on. The server charges a video wholly to free
+// credits or wholly to paid ones, never split, so the two are not added.
+// paid === null on a linked account is unknown right now, not zero.
+// The total, as the popup shows it. canAfford() below decides whether one
+// video fits, since a single video is never paid half free, half paid.
+function spendable(a) {
+  const free = a?.free || 0;
+  if (!a?.linked) return free;
+  return typeof a.paid === 'number' ? free + a.paid : null;
+}
+const isLow = (a) => {
+  const have = spendable(a);
+  return a?.linked ? have !== null && have <= 3 : have <= 1;
+};
+
+// Same rule as the server. The shared-network cap only lifts for a paid
+// balance, however many free credits this install still shows.
+function canAfford(a, n, kind) {
+  const paidOk = Boolean(a?.linked) && typeof a.paid === 'number' && a.paid >= n;
+  if (kind === 'RATE_LIMITED_NETWORK') return paidOk;
+  return (a?.free || 0) >= n || paidOk;
+}
+
+async function showPlans() {
+  let acct = null;
+  try { acct = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' }); } catch { /* ignore */ }
+  showPaywall({ error: 'MORE', account: acct || {} });
+}
+
+// Returning from a checkout tab is the moment a balance changes, so the
+// account is re-read whenever YouTube comes back into view.
+let lastAccountRefresh = 0;
+async function refreshAccount() {
+  if (Date.now() - lastAccountRefresh < 15000) return;
+  lastAccountRefresh = Date.now();
+  try {
+    applyAccount(await chrome.runtime.sendMessage({ type: 'REFRESH_ACCOUNT' }));
   } catch { /* background not ready */ }
 }
 
-async function startSummarize(force = false) {
-  if (busy.summary) return;
-  const meta = getVideoMeta();
-  if (!meta.videoId) return showError('Could not detect the video.');
+// What the open paywall was raised for, so a fresh account can be judged
+// against it rather than against whatever video is playing now.
+let paywall = { kind: null, needed: 1, key: '' };
+const accountKey = (a) => JSON.stringify([a?.free, a?.linked, a?.paid, a?.status]);
 
-  setText('yt-sum-loading-label', 'Reading the video');
+function applyAccount(acct) {
+  paintCost();
+  if (!acct) return;
+  const changed = accountKey(acct) !== paywall.key;
+  // "More" is opened with videos already in hand, so only new ones close it.
+  const settled = canAfford(acct, paywall.needed, paywall.kind) && (changed || paywall.kind !== 'MORE');
+  const wall = document.getElementById('yt-sum-upgrade');
+  // The server says the checkout this browser just opened failed: waiting on
+  // it any longer would only ever end in "Not confirmed yet".
+  const waiting = confirmTimer !== null || Boolean(wall?.classList.contains('is-stalled'));
+  const failed = !settled && waiting && acct.checkout === 'failed';
+  if (settled || failed) stopConfirming();
+  if (!wall || wall.hidden) return;
+  if (settled) return showState(viewState);
+  if (failed) return showPaymentFailed(acct);
+  // Still short, but the account moved (a new subscriber whose credits have
+  // not landed yet): the plan list must not offer them a subscription again.
+  if (changed) {
+    paywall.key = accountKey(acct);
+    renderPlans(acct);
+  }
+}
+
+// A payment lands by webhook some seconds after checkout, and the visibility
+// refresh above is throttled and never fires if checkout opened in another
+// window. So after a plan or Manage opens, the paywall polls for it.
+const CONFIRM_EVERY_MS = 3000;
+const CONFIRM_FOR_MS = 120000;
+let confirmTimer = null;
+let confirmUntil = 0;
+let confirmChecking = false;
+
+function setConfirming(on) {
+  const wall = document.getElementById('yt-sum-upgrade');
+  wall?.classList.toggle('is-confirming', on);
+  wall?.classList.remove('is-stalled');
+  const box = document.getElementById('yt-sum-confirm');
+  if (box) box.hidden = !on;
+}
+
+function startConfirming() {
+  setConfirming(true);
+  document.getElementById('yt-sum-confirm')?.classList.remove('is-stalled');
+  setText('yt-sum-confirm-label', 'Confirming payment…');
+  confirmUntil = Date.now() + CONFIRM_FOR_MS;
+  clearInterval(confirmTimer);
+  confirmTimer = setInterval(checkPayment, CONFIRM_EVERY_MS);
+}
+
+function stopConfirming() {
+  clearInterval(confirmTimer);
+  confirmTimer = null;
+  setConfirming(false);
+}
+
+// Past the deadline "Check again" stays, and the plans come back under it: a
+// checkout that was closed unpaid must not leave the user with no way on.
+async function checkPayment() {
+  if (!chrome.runtime?.id || Date.now() > confirmUntil) {
+    clearInterval(confirmTimer);
+    confirmTimer = null;
+    document.getElementById('yt-sum-confirm')?.classList.add('is-stalled');
+    document.getElementById('yt-sum-upgrade')?.classList.add('is-stalled');
+    setText('yt-sum-confirm-label', 'Not confirmed yet');
+    return;
+  }
+  if (confirmChecking) return;
+  confirmChecking = true;
+  try {
+    const acct = await chrome.runtime.sendMessage({ type: 'REFRESH_ACCOUNT' });
+    lastAccountRefresh = Date.now();
+    applyAccount(acct);
+  } catch { /* next tick tries again */ } finally {
+    confirmChecking = false;
+  }
+}
+
+let lastFocus = 'summary';
+
+// One call returns the summary, chapters and clips together, so every entry
+// point runs the same analysis and only the tab it lands on differs.
+async function runAnalysis(focus = 'summary') {
+  const meta = getVideoMeta();
+  if (meta.videoId && analyzing.has(meta.videoId)) return;
+  lastFocus = focus;
+  if (!meta.videoId) return showError('NO_VIDEO');
+
+  setText('yt-sum-loading-label',
+    focus === 'clips' ? 'Finding clips' : focus === 'chapters' ? 'Mapping chapters' : 'Reading the video');
+  hideNudge();
+  paintLoadingNote();
   showState('loading');
-  setBusy('summary', true);
+  setBusy(meta.videoId, true);
 
   try {
-    const response = await chrome.runtime.sendMessage({
-      type: 'SUMMARIZE_WITH_URL',
+    const res = await chrome.runtime.sendMessage({
+      type: 'ANALYZE',
       videoId: meta.videoId,
-      videoUrl: meta.url,
-      force,
+      durationSec: videoDuration(),
+      hotspots: await collectHotspots(),
     });
 
-    if (response?.error) {
-      if (response.error === 'LIMIT_REACHED') return showState('upgrade');
-      if (response.error === 'LIMIT_REACHED') {
-        setText('yt-sum-upgrade-msg', "You've used all 5 free summaries this month.");
-        return showState('upgrade');
-      }
-      return showError(response.error);
+    // After a navigation the panel belongs to another video; only its cost
+    // line still needs the balance this call may have changed.
+    if (res?.error) {
+      if (getVideoId() !== meta.videoId) return paintCost();
+      if (PAYWALL_ERRORS.has(res.error)) return showPaywall(res);
+      return showError(res);
     }
 
-    if (getVideoId() !== meta.videoId) return;   // user navigated away mid-request
-    lastSummary = response.summary;
-    showResult(response.summary);
-    await saveToLibrary({ ...meta, summary: response.summary, model: response.model });
-    updateUsageDisplay();
+    // Saved before the navigation check: the credit is spent either way, so
+    // the result belongs in the library even if the user has moved on.
+    await updateLibraryEntry(meta, {
+      summary: res.summary, chapters: res.chapters || [], clips: res.clips || [], model: res.model,
+    });
+    if (getVideoId() !== meta.videoId) return paintCost();
+
+    lastSummary = res.summary;
+    lastChapters = res.chapters || [];
+    lastClips = res.clips || [];
+    showResult(res.summary);
+    renderChapters(lastChapters);
+    renderClips(lastClips);
+    selectTab(focus);
+    paintCost();
+    if (res.charged > 0) paintResultNudge();
   } catch (err) {
-    showError(err?.message || 'Something went wrong. Please try again.');
+    // An update mid-call rejects this copy's message; the panel on the page
+    // now belongs to the fresh copy and must not show this copy's error.
+    if (!chrome.runtime?.id) return;
+    if (getVideoId() !== meta.videoId) return paintCost();
+    showError('UNKNOWN');
   } finally {
-    setBusy('summary', false);
+    setBusy(meta.videoId, false);
   }
 }
 
-function setBusy(kind, value) {
-  busy[kind] = value;
-  const ids = {
-    summary: ['yt-sum-btn', 'yt-sum-again', 'yt-sum-retry'],
-    chapters: ['yt-sum-chapters-btn'],
-    clips: ['yt-sum-clips-btn'],
-  }[kind] || [];
-  for (const id of ids) {
+// The wait for a result is the one moment the user is already looking at the
+// panel with nothing to do, so the heads-up about the last free video goes here.
+async function paintLoadingNote() {
+  const note = document.getElementById('yt-sum-loading-note');
+  if (!note) return;
+  note.hidden = true;
+  let a = null;
+  try { a = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' }); } catch { return; }
+  if (!a || a.linked) return;
+  const n = creditsFor(videoDuration());
+  if (a.free !== n) return;
+  note.textContent = 'Using your last free video';
+  note.hidden = false;
+}
+
+async function paintResultNudge() {
+  let a = null;
+  try { a = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' }); } catch { return; }
+  if (!a || spendable(a) !== 0) return;
+  const back = futureDate(a.resetsOn);
+  setText('yt-sum-nudge-text', a.linked
+    ? 'No videos left'
+    : `No free videos left${back ? ` · resets ${back}` : ''}`);
+  const box = document.getElementById('yt-sum-nudge');
+  if (box) box.hidden = false;
+}
+
+function hideNudge() {
+  const box = document.getElementById('yt-sum-nudge');
+  if (box) box.hidden = true;
+}
+
+// Videos with an analysis in flight. The buttons are held only while the user
+// is on one of them: after navigating to another video they must work, and the
+// late reply for the old one must not re-enable or disable them.
+const analyzing = new Set();
+
+function setBusy(videoId, value) {
+  if (videoId) {
+    if (value) analyzing.add(videoId);
+    else analyzing.delete(videoId);
+  }
+  const held = analyzing.has(getVideoId());
+  for (const id of ['yt-sum-btn', 'yt-sum-find-clips', 'yt-sum-retry', 'yt-sum-summary-from-tab', 'yt-sum-chapters-btn', 'yt-sum-clips-btn']) {
     const el = document.getElementById(id);
-    if (el) el.disabled = value;
+    if (el) el.disabled = held;
   }
 }
 
-// Users should never see a raw error code.
+const PAYWALL_ERRORS = new Set(['LIMIT_REACHED', 'NO_CREDITS', 'RATE_LIMITED_NETWORK']);
+
+function shortDate(iso) {
+  const d = iso ? new Date(iso) : null;
+  return d && !Number.isNaN(d.getTime()) ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : null;
+}
+
+// The stored account is shown before the server is asked again, so someone
+// coming back after a couple of months would otherwise be told their free
+// videos reset on a date that has already gone by.
+function futureDate(iso) {
+  const d = iso ? new Date(iso) : null;
+  if (!d || Number.isNaN(d.getTime()) || d.getTime() < Date.now()) return null;
+  return shortDate(iso);
+}
+
+function showPaywall(res) {
+  const a = res.account || {};
+  const needed = res.needed || creditsFor(videoDuration());
+  stopConfirming();
+  paywall = { kind: res.error, needed, key: accountKey(a) };
+  const short = `Needs ${needed} · `;
+  let title = 'No videos left';
+  let msg = '';
+  let hint = '';
+  if (res.error === 'MORE') {
+    title = 'More videos';
+    const have = spendable(a);
+    msg = !a.linked ? `${a.free ?? 0} of ${a.freeLimit || 3} free left` : have === null ? '' : `${videoWord(have)} left`;
+  } else if (res.error === 'LIMIT_REACHED') {
+    const back = futureDate(a.resetsOn);
+    title = a.free > 0 ? 'Not enough left' : 'Free videos used';
+    msg = a.free > 0 ? `${short}${a.free} left` : back ? `Resets ${back}` : '';
+    if (needed === 2) hint = 'A video over 15 minutes counts as 2.';
+  } else if (res.error === 'NO_CREDITS') {
+    const renews = a.status === 'active' ? shortDate(a.renewsAt) : null;
+    // 1 free + 1 paid cannot pay for a video that counts as 2, but it is not "out".
+    const have = spendable(a) || 0;
+    if (have) title = 'Not enough left';
+    msg = [have ? `${short}${have} left` : '', renews ? `Renews ${renews}` : ''].filter(Boolean).join(' · ');
+    if (needed === 2) hint = 'A video over 15 minutes counts as 2.';
+  } else {
+    title = 'Network limit reached';
+    msg = 'Any plan lifts it';
+    hint = 'Everyone on the same Wi-Fi shares one free allowance a month.';
+  }
+  // A subscriber whose card bounced has no videos and, until now, no reason
+  // given. That reads as the product breaking rather than as something they
+  // can fix, which is the most expensive way to lose someone who already paid.
+  if (a.linked && (a.status === 'past_due' || a.status === 'on_hold')) {
+    title = 'Your card was declined';
+    msg = 'Update it to get your videos back';
+    hint = '';
+  }
+
+  setText('yt-sum-upgrade-title', title);
+  setText('yt-sum-upgrade-msg', msg);
+  const msgEl = document.getElementById('yt-sum-upgrade-msg');
+  if (msgEl) msgEl.title = hint;
+  renderPlans(a);
+  showState('upgrade');
+}
+
+// The checkout was refused or abandoned. The plans come straight back so a
+// retry is one click, and the sub line answers the first worry.
+function showPaymentFailed(acct) {
+  paywall.key = accountKey(acct);
+  setText('yt-sum-upgrade-title', "Payment didn't go through");
+  setText('yt-sum-upgrade-msg', 'Nothing was charged');
+  const msgEl = document.getElementById('yt-sum-upgrade-msg');
+  if (msgEl) msgEl.title = '';
+  renderPlans(acct);
+  showState('upgrade');
+}
+
+function renderPlans(acct) {
+  const wrap = document.getElementById('yt-sum-plans');
+  const err = document.getElementById('yt-sum-plans-error');
+  if (!wrap) return;
+  const packWrap = document.getElementById('yt-sum-pack');
+  wrap.textContent = '';
+  if (packWrap) { packWrap.textContent = ''; packWrap.hidden = true; }
+  if (err) err.hidden = true;
+  const subscribed = acct.linked && ['active', 'on_hold', 'past_due'].includes(acct.status);
+
+  for (const p of PLANS) {
+    // The one-off pack buys the same 20 videos as Starter for a dollar more,
+    // because it does not renew. Lined up beside the plans that reads as a
+    // pricing mistake, so it sits underneath as a quiet alternative instead.
+    if (p.per === 'once') continue;
+    if (subscribed) continue;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'yt-sum-plan' + (p.best && !subscribed ? ' is-best' : '');
+    const name = document.createElement('span');
+    name.className = 'yt-sum-plan-name';
+    name.textContent = p.name;
+    const credits = document.createElement('span');
+    credits.className = 'yt-sum-plan-credits';
+    credits.textContent = `${p.credits} videos`;
+    const price = document.createElement('span');
+    price.className = 'yt-sum-plan-price';
+    price.textContent = p.price;
+    const per = document.createElement('small');
+    per.textContent = p.per === 'once' ? ' once' : p.per;
+    btn.title = p.per === 'once' ? `${p.credits} videos, once. Use within a year.` : `${p.credits} videos every month.`;
+    price.appendChild(per);
+    btn.append(name, credits, price);
+    btn.addEventListener('click', () => buy(btn, { type: 'CHECKOUT', plan: p.id }));
+    wrap.appendChild(btn);
+  }
+
+  if (subscribed) {
+    const manage = document.createElement('button');
+    manage.type = 'button';
+    manage.className = 'yt-sum-secondary yt-sum-manage';
+    const broken = acct.status === 'past_due' || acct.status === 'on_hold';
+    manage.textContent = broken ? 'Fix payment' : 'Manage plan';
+    manage.addEventListener('click', () => buy(manage, { type: 'OPEN_PORTAL' }));
+    wrap.appendChild(manage);
+  }
+
+  const pack = PLANS.find(p => p.per === 'once');
+  if (packWrap && pack) {
+    const link = document.createElement('button');
+    link.type = 'button';
+    link.className = 'yt-sum-pack-link';
+    link.textContent = `or buy ${pack.credits} videos once, no subscription — ${pack.price}`;
+    link.title = `${pack.credits} videos for one payment. Use them within a year.`;
+    link.addEventListener('click', () => buy(link, { type: 'CHECKOUT', plan: pack.id }));
+    packWrap.appendChild(link);
+    packWrap.hidden = false;
+  }
+}
+
+async function buy(btn, message) {
+  const err = document.getElementById('yt-sum-plans-error');
+  btn.disabled = true;
+  btn.classList.add('is-opening');
+  try {
+    const res = await chrome.runtime.sendMessage(message);
+    if (res?.error) {
+      if (err) { err.textContent = humanError(res.error); err.hidden = false; }
+    } else {
+      startConfirming();
+    }
+  } finally {
+    btn.disabled = false;
+    btn.classList.remove('is-opening');
+  }
+}
+
+// Users should never see a raw error code. None of these say whether the
+// video was counted: that is known only from the reply (see showError).
 const ERROR_TEXT = {
-  LIMIT_REACHED: "You've used all 5 free summaries this month.",
-  UPSTREAM_FAILED: 'The AI service did not respond. Try again in a moment.',
-  TRUNCATED_RESPONSE: 'The answer was cut off before it finished. This usually means the video is unusually long or dense — try again, or use Chapters instead.',
-  BAD_SHAPE: 'The AI returned something unreadable. Try again.',
-  BAD_JSON: 'The AI returned something unreadable. Try again.',
-  IN_PROGRESS: 'Someone else is summarizing this video right now. Try again shortly.',
-  CAPACITY: 'Service is at capacity right now. Try again shortly.',
-  INVALID_RESPONSE_SHAPE: 'The AI returned something unreadable. Try again.',
-  NEED_TWO_VIDEOS: 'Pick at least two summarized videos to combine.',
-  EMPTY_RESPONSE: 'The AI returned nothing. Try again.',
+  LIMIT_REACHED: 'Free videos used up.',
+  NO_CREDITS: 'No videos left.',
+  RATE_LIMITED_NETWORK: 'Network free limit reached.',
+  RATE_LIMITED: 'Too many requests. Wait a minute.',
+  BILLING_UNAVAILABLE: 'Checkout is down. Try again shortly.',
+  NETWORK: 'No connection. Check your internet.',
+  UPSTREAM_FAILED: 'No response. Try again.',
+  TRUNCATED_RESPONSE: 'Answer cut off. Try again.',
+  BAD_SHAPE: 'Unreadable answer. Try again.',
+  BAD_JSON: 'Unreadable answer. Try again.',
+  MODEL_DECLINED: 'The AI declined this video. Try in a few hours.',
+  TOO_MANY_VIDEOS: 'Up to 12 videos at once.',
+  IN_PROGRESS: 'Already running. Try again shortly.',
+  CAPACITY: 'Busy right now. Try again shortly.',
+  NEED_TWO_VIDEOS: 'Select two summarized videos.',
+  EMPTY_RESPONSE: 'Empty answer. Try again.',
+  NO_VIDEO: "Can't find the video. Reload the page.",
 };
 
 function humanError(err) {
-  const raw = typeof err === 'string' ? err : err?.message || '';
+  const raw = typeof err === 'string' ? err : err?.error || err?.message || '';
   if (ERROR_TEXT[raw]) return ERROR_TEXT[raw];
-  if (/^[A-Z_]+$/.test(raw)) return 'Something went wrong. Please try again.';
-  return raw || 'Something went wrong. Please try again.';
+  // Anything unmapped — a new server code, or a browser message like "Could
+  // not establish connection" — reads the same to the person looking at it.
+  return 'Something went wrong. Try again.';
 }
 
 function setText(id, text) {
@@ -418,17 +912,21 @@ function setText(id, text) {
   if (el) el.textContent = text;
 }
 
+let viewState = 'idle';
 function showState(state) {
+  if (state !== 'upgrade') viewState = state === 'loading' ? 'idle' : state;
   ['idle', 'loading', 'result', 'error', 'upgrade'].forEach(s => {
     const el = document.getElementById(`yt-sum-${s}`);
     if (el) el.hidden = s !== state;
   });
-  const footer = document.getElementById('yt-sum-footer');
-  if (footer) footer.hidden = state !== 'result' || !lastSummary;
+  paintFooter();
 }
 
-function showError(msg) {
-  setText('yt-sum-error-msg', humanError(msg));
+// Takes a server reply or a plain message. A failure after the charge can
+// still count the video, so "Not counted" is said only when charged: 0.
+function showError(err) {
+  const kept = err && typeof err === 'object' && err.charged === 0 ? ' Not counted.' : '';
+  setText('yt-sum-error-msg', humanError(err) + kept);
   showState('error');
 }
 
@@ -452,57 +950,135 @@ function showResult(summary) {
 }
 
 let lastSummary = null;
-let busy = { summary: false, chapters: false, clips: false };
+let lastChapters = [];
+let lastClips = [];
+let activeTab = 'summary';
 
-function copySummary() {
-  if (!lastSummary) return;
-  navigator.clipboard.writeText(formatSummaryText(lastSummary));
-  flash('yt-sum-copy', 'Copied');
+// The footer acts on whichever tab is open. It used to export the summary
+// whatever was on screen, so on Clips it sat beside each clip's own Copy and
+// quietly handed over something else entirely.
+function currentView() {
+  const meta = getVideoMeta();
+  if (activeTab === 'chapters') {
+    if (!lastChapters.length) return null;
+    return { label: 'chapters', meta, body: formatChaptersText(lastChapters, null),
+      text: formatChaptersText(lastChapters, meta), md: formatChaptersMd(lastChapters, meta) };
+  }
+  if (activeTab === 'clips') {
+    if (!lastClips.length) return null;
+    return { label: 'clips', meta, body: formatClipsText(lastClips, null),
+      text: formatClipsText(lastClips, meta), md: formatClipsMd(lastClips, meta) };
+  }
+  if (!lastSummary) return null;
+  return { label: 'summary', meta, body: formatSummaryText(lastSummary, null),
+    text: formatSummaryText(lastSummary, meta), md: formatSummaryMd(lastSummary, meta) };
 }
 
-function flash(id, text) {
-  const btn = document.getElementById(id);
+// Reads the panel that is actually on screen rather than the remembered
+// state, so the footer does not linger over the paywall.
+function paintFooter() {
+  const footer = document.getElementById('yt-sum-footer');
+  const result = document.getElementById('yt-sum-result');
+  if (footer) footer.hidden = !result || result.hidden || !currentView();
+}
+
+function copyCurrent() {
+  const view = currentView();
+  if (!view) return;
+  // A clipboard write can be refused when the page is not focused, and saying
+  // "Copied" when nothing was is worse than saying nothing.
+  navigator.clipboard.writeText(view.text)
+    .then(() => flash('yt-sum-copy', 'Copied'))
+    .catch(() => flash('yt-sum-copy', "Couldn't copy"));
+}
+
+// Keyed by element so a second click inside the window restores the real
+// label instead of capturing the flashed one and keeping it for good.
+const flashing = new WeakMap();
+
+function flashEl(btn, text, ms = 1600) {
   if (!btn) return;
+  const prev = flashing.get(btn);
+  if (prev) { clearTimeout(prev.timer); btn.textContent = prev.original; }
   const original = btn.textContent;
   btn.textContent = text;
   btn.classList.add('yt-sum-flash');
-  setTimeout(() => {
+  const timer = setTimeout(() => {
     btn.textContent = original;
     btn.classList.remove('yt-sum-flash');
-  }, 1600);
+    flashing.delete(btn);
+  }, ms);
+  flashing.set(btn, { timer, original });
 }
 
+function flash(id, text) {
+  flashEl(document.getElementById(id), text);
+}
+
+
 function exportSummary(format) {
-  if (!lastSummary) return;
-  const meta = getVideoMeta();
-  const content = format === 'md'
-    ? formatSummaryMd(lastSummary, meta)
-    : formatSummaryText(lastSummary, meta);
+  const view = currentView();
+  if (!view) return;
+  const content = format === 'md' ? view.md : view.text;
   const mime = format === 'md' ? 'text/markdown' : 'text/plain';
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${slug(meta.title) || meta.videoId}.${format}`;
+  const stem = slug(view.meta.title) || view.meta.videoId;
+  a.download = `${stem}${view.label === 'summary' ? '' : '-' + view.label}.${format}`;
   a.click();
   URL.revokeObjectURL(url);
 }
 
+// Keeps letters and digits in any script: stripping to [a-z0-9] turned a
+// Hindi title into the empty string, so the file was named after an opaque
+// video id instead of the video.
 function slug(s) {
-  return (s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
+  return (s || '').toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60);
 }
 
 function openInAI(ai) {
-  if (!lastSummary) return;
-  const meta = getVideoMeta();
-  const message = `I just watched this YouTube video: ${meta.title}\n${meta.url}\n\nHere's the summary:\n\nKey takeaways:\n${lastSummary.takeaways.map(t => `• ${t}`).join('\n')}\n\nSummary:\n${lastSummary.fullSummary}\n\nCan you help me explore this further?`;
+  const view = currentView();
+  if (!view) return;
+  const message = `I just watched this YouTube video: ${view.meta.title}\n${view.meta.url}\n\n${view.body}\n\nCan you help me explore this further?`;
+
+  // Claude and ChatGPT read the prompt out of the URL. Gemini has no such
+  // parameter — it ignores ?q= and opens an empty box — so the text goes to the
+  // clipboard and the button says so, rather than losing it silently.
+  if (ai === 'gemini') {
+    // Chrome checks focus when the write is performed, not when it is asked
+    // for, so the tab has to wait: opening it first moved focus away and the
+    // write failed. The tab is opened from the service worker rather than
+    // window.open, which no longer has a gesture to spend by then.
+    navigator.clipboard.writeText(message).then(
+      () => {
+        flashOpenBtn('gemini', 'Copied — paste it');
+        // Long enough to read before Gemini takes the screen; without it the
+        // only explanation of where the text went is never seen.
+        setTimeout(() => openTab('https://gemini.google.com/app'), 900);
+      },
+      () => flashOpenBtn('gemini', "Couldn't copy"),
+    );
+    return;
+  }
+
   const q = encodeURIComponent(message);
   const urls = {
     claude: `https://claude.ai/new?q=${q}`,
-    gemini: `https://gemini.google.com/app?q=${q}`,
     chatgpt: `https://chatgpt.com/?q=${q}`,
   };
-  window.open(urls[ai], '_blank', 'noopener');
+  if (urls[ai]) openTab(urls[ai]);
+}
+
+function openTab(url) {
+  chrome.runtime.sendMessage({ type: 'OPEN_TAB', url }).catch(() => {
+    window.open(url, '_blank', 'noopener');
+  });
+}
+
+function flashOpenBtn(ai, text) {
+  flashEl(document.querySelector(`.yt-sum-open-btn[data-ai="${ai}"]`), text, 2400);
 }
 
 function formatSummaryText(s, meta) {
@@ -514,13 +1090,31 @@ function formatSummaryMd(s, meta) {
   return `# ${meta.title}\n\n${meta.channel ? `**${meta.channel}**  \n` : ''}[Watch on YouTube](${meta.url})\n\n## Key takeaways\n\n${s.takeaways.map(t => `- ${t}`).join('\n')}\n\n## Summary\n\n${s.fullSummary}\n`;
 }
 
+function formatChaptersText(chapters, meta) {
+  const head = meta ? `${meta.title}\n${meta.url}\n\n` : '';
+  return `${head}CHAPTERS\n${chapters.map(c => `${fmtTime(c.startSec)}  ${c.title}\n  ${c.detail}`).join('\n\n')}`;
+}
+
+function formatChaptersMd(chapters, meta) {
+  return `# ${meta.title}\n\n${meta.channel ? `**${meta.channel}**  \n` : ''}[Watch on YouTube](${meta.url})\n\n## Chapters\n\n${chapters.map(c => `- **${fmtTime(c.startSec)} — ${c.title}**  \n  ${c.detail}`).join('\n')}\n`;
+}
+
+function formatClipsText(clips, meta) {
+  const head = meta ? `${meta.title}\n${meta.url}\n\n` : '';
+  return `${head}CLIP MOMENTS\n${clips.map(c => `${fmtTime(c.startSec)} – ${fmtTime(c.endSec)}\nHook: ${c.hook}\nCaption: ${c.caption}\nWhy: ${c.why}`).join('\n\n')}`;
+}
+
+function formatClipsMd(clips, meta) {
+  return `# ${meta.title}\n\n${meta.channel ? `**${meta.channel}**  \n` : ''}[Watch on YouTube](${meta.url})\n\n## Clip moments\n\n${clips.map(c => `### ${fmtTime(c.startSec)} – ${fmtTime(c.endSec)}\n\n- **Hook:** ${c.hook}\n- **Caption:** ${c.caption}\n- **Why:** ${c.why}`).join('\n\n')}\n`;
+}
+
 async function refreshSaveState() {
   const videoId = getVideoId();
   const btn = document.getElementById('yt-sum-save');
   if (!videoId || !btn) return;
   const queued = await isQueued(videoId);
   btn.classList.toggle('is-saved', queued);
-  setText('yt-sum-save-label', queued ? 'Saved for later' : 'Save for later');
+  setText('yt-sum-save-label', queued ? 'Saved' : 'Save for later');
 }
 
 // Queues the URL only — no AI call, so it costs the user nothing from their quota.
@@ -533,15 +1127,6 @@ async function toggleSaveForLater() {
     await addToQueue(meta);
   }
   refreshSaveState();
-}
-
-// Clips do not depend on a summary, so this is a first-class entry point rather
-// than something buried behind generating one.
-function openClipsDirect() {
-  showState('result');
-  paintSummaryPanel();
-  selectTab('clips');
-  loadClips();
 }
 
 function paintSummaryPanel() {
@@ -560,12 +1145,14 @@ function paintSummaryPanel() {
 }
 
 function selectTab(name) {
+  activeTab = name;
   document.querySelectorAll('.yt-sum-tab').forEach(t => {
     t.classList.toggle('is-active', t.dataset.tab === name);
   });
   document.querySelectorAll('.yt-sum-panel').forEach(p => {
     p.hidden = p.id !== `yt-sum-panel-${name}`;
   });
+  paintFooter();
 }
 
 function setAnalysisState(kind, state) {
@@ -592,34 +1179,11 @@ function fmtTime(sec) {
   return h ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}` : `${m}:${String(r).padStart(2, '0')}`;
 }
 
-async function loadChapters() {
-  if (busy.chapters) return;
-  const videoId = getVideoId();
-  if (!videoId) return;
-  setBusy('chapters', true);
-  setAnalysisState('chapters', 'loading');
-  try {
-    const res = await chrome.runtime.sendMessage({
-      type: 'GET_CHAPTERS',
-      videoId,
-      videoUrl: `https://www.youtube.com/watch?v=${videoId}`,
-    });
-    if (res?.error) throw new Error(res.error);
-    renderChapters(res.chapters || []);
-    if (res.chapters?.length) await updateLibraryEntry(getVideoMeta(), { chapters: res.chapters });
-  } catch (err) {
-    setText('yt-sum-chapters-error', humanError(err));
-    setAnalysisState('chapters', 'error');
-  } finally {
-    setBusy('chapters', false);
-  }
-}
-
 function renderChapters(chapters) {
   const list = document.getElementById('yt-sum-chapters-list');
   list.textContent = '';
   if (!chapters.length) {
-    setText('yt-sum-chapters-error', 'No chapters found for this video.');
+    setText('yt-sum-chapters-error', 'No chapters found.');
     return setAnalysisState('chapters', 'error');
   }
   for (const c of chapters) {
@@ -646,30 +1210,6 @@ function renderChapters(chapters) {
   setAnalysisState('chapters', 'list');
 }
 
-async function loadClips() {
-  if (busy.clips) return;
-  const videoId = getVideoId();
-  if (!videoId) return;
-  setBusy('clips', true);
-  setAnalysisState('clips', 'loading');
-  try {
-    const res = await chrome.runtime.sendMessage({
-      type: 'GET_CLIPS',
-      videoId,
-      videoUrl: `https://www.youtube.com/watch?v=${videoId}`,
-      hotspots: await collectHotspots(),
-    });
-    if (res?.error) throw new Error(res.error);
-    renderClips(res.clips || []);
-    if (res.clips?.length) await updateLibraryEntry(getVideoMeta(), { clips: res.clips });
-  } catch (err) {
-    setText('yt-sum-clips-error', humanError(err));
-    setAnalysisState('clips', 'error');
-  } finally {
-    setBusy('clips', false);
-  }
-}
-
 async function collectHotspots() {
   try {
     const { getHeatmap, findPeaks } = await import('./lib/heatmap.js');
@@ -684,7 +1224,9 @@ function renderClips(clips) {
   const list = document.getElementById('yt-sum-clips-list');
   list.textContent = '';
   if (!clips.length) {
-    setText('yt-sum-clips-error', 'Nothing in this video clears the bar as a standalone clip. That is usually a sign the ideas depend on earlier context.');
+    setText('yt-sum-clips-error', 'No standalone clips found.');
+    const err = document.getElementById('yt-sum-clips-error');
+    if (err) err.title = 'The ideas here lean on earlier context.';
     return setAnalysisState('clips', 'error');
   }
   for (const c of clips) {
@@ -708,6 +1250,7 @@ function renderClips(clips) {
     const score = document.createElement('span');
     score.className = 'yt-sum-clip-score';
     score.textContent = `${Math.round(c.score)}`;
+    score.title = 'Clip strength, out of 100';
     head.appendChild(score);
 
     const hook = document.createElement('p');
@@ -724,13 +1267,18 @@ function renderClips(clips) {
 
     const copy = document.createElement('button');
     copy.className = 'yt-sum-ghost yt-sum-clip-copy';
-    copy.textContent = 'Copy clip brief';
+    // Named for its scope: the footer's Copy takes the whole tab, and with
+    // both reading "Copy" on this tab there was nothing to tell them apart.
+    copy.textContent = 'Copy this clip';
     copy.addEventListener('click', () => {
-      navigator.clipboard.writeText(
-        `${fmtTime(c.startSec)} – ${fmtTime(c.endSec)}\n\nHook: ${c.hook}\n\nCaption: ${c.caption}\n\nWhy: ${c.why}`
+      const meta = getVideoMeta();
+      // Briefs get pasted together into one editing doc, so each needs to say
+      // which video it came from.
+      const brief = `${meta.title}\n${meta.url}\n\n${fmtTime(c.startSec)} – ${fmtTime(c.endSec)}\n\nHook: ${c.hook}\n\nCaption: ${c.caption}\n\nWhy: ${c.why}`;
+      navigator.clipboard.writeText(brief).then(
+        () => flashEl(copy, 'Copied'),
+        () => flashEl(copy, "Couldn't copy"),
       );
-      copy.textContent = 'Copied';
-      setTimeout(() => { copy.textContent = 'Copy clip brief'; }, 1600);
     });
 
     li.append(head, hook, why, caption, copy);
@@ -744,58 +1292,112 @@ function resetAnalysisPanels() {
   setAnalysisState('clips', 'idle');
   const note = document.getElementById('yt-sum-clips-hotspot-note');
   if (note) note.hidden = true;
+  const videoId = getVideoId();
   collectHotspots().then(peaks => {
-    if (!note || !peaks.length) return;
-    note.textContent = `${peaks.length} most-replayed moment${peaks.length > 1 ? 's' : ''} detected on this video.`;
-    note.hidden = false;
+    // The heatmap fetch can outlive a navigation; the note is per video.
+    if (!note || getVideoId() !== videoId) return;
+    note.hidden = !peaks.length;
+    if (!peaks.length) return;
+    note.textContent = `${peaks.length} most-replayed moment${peaks.length > 1 ? 's' : ''}`;
   });
 }
 
-function init() {
-  if (!getVideoId()) return;
-  injectSidebar();
+// The length is often unknown when the panel first paints, so the cost line
+// is repainted once the player has loaded the video's metadata. The mark holds
+// this copy's token: an orphaned copy's '1' left the fresh copy unhooked.
+function watchDuration() {
+  const v = document.querySelector('#movie_player video') || document.querySelector('video');
+  if (v && v.dataset.rcWatched !== COPY_TOKEN) {
+    v.dataset.rcWatched = COPY_TOKEN;
+    v.addEventListener('durationchange', () => paintCost());
+  }
+}
+
+// The script now runs on every YouTube page, because moving from the home page
+// to a video is an in-page navigation and Chrome never injects on those. Off a
+// watch page the panel is simply hidden.
+function setAway(away) {
+  for (const id of [SIDEBAR_ID, 'yt-sum-reopen']) {
+    document.getElementById(id)?.classList.toggle('yt-sum-away', away);
+  }
+}
+
+async function init() {
+  if (!isWatchPage()) return setAway(true);
+  setAway(false);
+  await ensureSidebar();
+  if (!document.getElementById(SIDEBAR_ID)) return;
+  watchDuration();
+  refreshAccount();
   resetAnalysisPanels();
   refreshSaveState();
   reclaimTopSlot();
+  watchLayout();
+  watchForColumn();
 }
 
-// The column can appear after our first injection attempt on a cold load.
-// YouTube mutates its DOM constantly, so this is debounced and stops watching
-// once the panel is homed — an unthrottled subtree observer here is a real
-// performance drag on the watch page.
+// YouTube rebuilds the column across navigations and layout changes, which
+// can detach the panel. It mutates its DOM constantly, so this is debounced,
+// only runs once a panel exists, and stops once the panel is homed — an
+// unthrottled subtree observer here is a real performance drag.
 let remountTimer = null;
 const columnWatcher = new MutationObserver(() => {
   if (remountTimer) return;
   remountTimer = setTimeout(() => {
     remountTimer = null;
     remountIfDetached();
+    // Floating beside a column the layout hides counts as homed too: the
+    // layout watcher moves it when the column is drawn again.
     const sidebar = document.getElementById(SIDEBAR_ID);
-    if (sidebar && sidebar.classList.contains('yt-sum-inline')) columnWatcher.disconnect();
+    const homed = sidebar && (sidebar.classList.contains('yt-sum-inline') || (layoutTarget && findColumn()));
+    if (homed) columnWatcher.disconnect();
   }, 300);
 });
 function watchForColumn() {
   if (document.body) columnWatcher.observe(document.body, { childList: true, subtree: true });
 }
-watchForColumn();
 
-document.addEventListener('yt-navigate-finish', () => {
+function onNavigate() {
+  // An extension update orphans the old copy of this script; it must go quiet.
+  if (!chrome.runtime?.id) return;
   lastSummary = null;
+  lastChapters = [];
+  lastClips = [];
   const f = document.getElementById('yt-sum-footer');
   if (f) f.hidden = true;
+  hideNudge();
+  if (!isWatchPage()) return setAway(true);
   const existing = document.getElementById(SIDEBAR_ID);
-  if (existing) {
-    showState('idle');
-    updateUsageDisplay();
-    restoreFromLibrary();
-    resetAnalysisPanels();
-    refreshSaveState();
-    remountIfDetached();
-    watchForColumn();
-    reclaimed = false;
-    reclaimTopSlot();
-  } else {
-    init();
-  }
-});
+  if (!existing) return init();
+  setAway(false);
+  // Back on a video whose analysis is still running: its reply will land here.
+  showState(analyzing.has(getVideoId()) ? 'loading' : 'idle');
+  setBusy();
+  paintCost();
+  watchDuration();
+  restoreFromLibrary();
+  resetAnalysisPanels();
+  refreshSaveState();
+  remountIfDetached();
+  watchLayout();
+  watchForColumn();
+  reclaimed = false;
+  reclaimTopSlot();
+}
 
-init();
+// A second copy of this script can land on the same page: the install-time
+// injection racing the normal one, or a fresh copy after an update. A live
+// copy wins; an orphaned one (dead buttons, no extension behind it) is replaced.
+function alreadyRunning() {
+  try { return typeof window.__roughcutAlive === 'function' && window.__roughcutAlive(); } catch { return false; }
+}
+
+if (!alreadyRunning()) {
+  window.__roughcutAlive = () => Boolean(chrome.runtime?.id);
+  for (const id of [SIDEBAR_ID, 'yt-sum-reopen']) document.getElementById(id)?.remove();
+  document.addEventListener('yt-navigate-finish', onNavigate);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && chrome.runtime?.id && document.getElementById(SIDEBAR_ID)) refreshAccount();
+  });
+  init();
+}

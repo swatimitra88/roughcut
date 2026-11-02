@@ -28,7 +28,7 @@
       </div>
 
       <div id="header-right">
-        <span id="pro-badge" hidden>Pro</span>
+        <span id="pro-badge" hidden></span>
         <button id="nav-settings" class="icon-btn" type="button" aria-label="Settings">
           <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="2.15"/><path d="M12.9 9.85a1.1 1.1 0 0 0 .22 1.21l.04.04a1.33 1.33 0 1 1-1.88 1.88l-.04-.04a1.1 1.1 0 0 0-1.21-.22 1.1 1.1 0 0 0-.67 1v.11a1.33 1.33 0 1 1-2.66 0v-.06a1.1 1.1 0 0 0-.72-1 1.1 1.1 0 0 0-1.21.22l-.04.04A1.33 1.33 0 1 1 2.85 11.1l.04-.04a1.1 1.1 0 0 0 .22-1.21 1.1 1.1 0 0 0-1-.67h-.11a1.33 1.33 0 1 1 0-2.66h.06a1.1 1.1 0 0 0 1-.72 1.1 1.1 0 0 0-.22-1.21l-.04-.04A1.33 1.33 0 1 1 4.68 2.85l.04.04a1.1 1.1 0 0 0 1.21.22h.05a1.1 1.1 0 0 0 .67-1v-.11a1.33 1.33 0 1 1 2.66 0v.06a1.1 1.1 0 0 0 .67 1 1.1 1.1 0 0 0 1.21-.22l.04-.04a1.33 1.33 0 1 1 1.88 1.88l-.04.04a1.1 1.1 0 0 0-.22 1.21v.05a1.1 1.1 0 0 0 1 .67h.11a1.33 1.33 0 1 1 0 2.66h-.06a1.1 1.1 0 0 0-1 .67Z"/></svg>
         </button>
@@ -57,13 +57,21 @@
 
         <div id="search-row" hidden>
           <svg class="search-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7.1" cy="7.1" r="4.1"/><path d="M10.2 10.2 13 13"/></svg>
-          <input id="search" class="search-input" type="text" placeholder="Search titles and channels" autocomplete="off" spellcheck="false" aria-label="Search library">
+          <input id="search" class="search-input" type="text" placeholder="Search" autocomplete="off" spellcheck="false" aria-label="Search library">
+        </div>
+
+        <div id="credit-nudge" hidden>
+          <div id="credit-nudge-text">
+            <p id="credit-nudge-title"></p>
+            <p id="credit-nudge-body"></p>
+          </div>
+          <button id="credit-nudge-go" class="sel-act is-primary" type="button">Get more</button>
         </div>
 
         <div id="vault-nudge" hidden>
           <div id="nudge-text">
-            <p id="nudge-title">Keep these as files?</p>
-            <p id="nudge-body">Write every summary to a folder on your Mac — an Obsidian vault, Dropbox, anywhere. They stay yours if you ever uninstall.</p>
+            <p id="nudge-title">Keep summaries as files?</p>
+            <p id="nudge-body" title="An Obsidian vault, Dropbox, anywhere. They stay yours if you uninstall.">Markdown, in any folder you pick.</p>
           </div>
           <div id="nudge-actions">
             <button id="nudge-go" class="sel-act is-primary" type="button">Choose folder</button>
@@ -78,19 +86,14 @@
             <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h11v9h-11z"/><path d="M5 6.5h6M5 9h4"/></svg>
           </div>
           <h2 class="state-title">No summaries yet</h2>
-          <p class="state-body">Anything you summarize or save from a YouTube watch page lands here. Nothing has been saved to this browser profile yet.</p>
-          <ol class="steps">
-            <li><span class="step-n mono">01</span><span>Open any YouTube watch page</span></li>
-            <li><span class="step-n mono">02</span><span>Open the summary panel on the right</span></li>
-            <li><span class="step-n mono">03</span><span>Press Generate summary</span></li>
-          </ol>
+          <p class="state-body">Open a YouTube video and press Summarize.</p>
         </div>
 
         <div id="select-bar" hidden>
           <span id="select-count" class="mono"></span>
           <div id="select-actions">
-            <button id="act-summarize" class="sel-act" type="button">Summarize each</button>
-            <button id="act-combine" class="sel-act is-primary" type="button">Combine into one</button>
+            <button id="act-summarize" class="sel-act" type="button">Summarize</button>
+            <button id="act-combine" class="sel-act is-primary" type="button">Combine</button>
           </div>
           <button id="act-collect" class="sel-collect" type="button">Add to collection</button>
           <div id="collect-picker" hidden></div>
@@ -99,7 +102,7 @@
 
         <div id="library-none" class="empty" hidden>
           <h2 class="state-title">No matches</h2>
-          <p class="state-body">Nothing in the library matches that search. Clear the field to see everything again.</p>
+          <p class="state-body">Clear the search or filters.</p>
         </div>
       </section>
 
@@ -136,17 +139,17 @@
               <p class="label"><span class="tick" aria-hidden="true"></span>Summary<span class="label-rule" aria-hidden="true"></span></p>
               <p id="detail-full"></p>
             </div>
-            <p id="detail-no-summary" class="d-empty" hidden>No summary generated for this video.</p>
+            <p id="detail-no-summary" class="d-empty" hidden>No summary yet.</p>
           </div>
 
           <div class="d-panel" data-dpanel="chapters" hidden>
             <ol id="detail-chapters"></ol>
-            <p id="detail-no-chapters" class="d-empty" hidden>No chapters yet. Open the video and use the Chapters tab.</p>
+            <p id="detail-no-chapters" class="d-empty" hidden>No chapters yet.</p>
           </div>
 
           <div class="d-panel" data-dpanel="clips" hidden>
             <ol id="detail-clips"></ol>
-            <p id="detail-no-clips" class="d-empty" hidden>No clips yet. Open the video and use the Clips tab.</p>
+            <p id="detail-no-clips" class="d-empty" hidden>No clips yet.</p>
           </div>
         </div>
 
@@ -164,28 +167,28 @@
       <!-- ── SYNTHESIS ──────────────────────────────────────────────────── -->
       <section id="view-synthesis" class="view view-overlay" aria-label="Collection synthesis">
         <div id="synth-loading" class="empty" hidden>
-          <h2 class="state-title">Reading across your collection</h2>
-          <p class="state-body">Comparing the summaries to find what recurs, where sources disagree, and what is missing.</p>
+          <h2 class="state-title">Combining summaries</h2>
+          <p class="state-body">Finding themes, conflicts and gaps.</p>
         </div>
         <div id="synth-error" class="empty" hidden>
-          <h2 class="state-title">Could not synthesize</h2>
+          <h2 class="state-title">Couldn't combine</h2>
           <p class="state-body" id="synth-error-msg"></p>
         </div>
         <div id="synth-body" hidden>
           <div class="block">
-            <p class="label"><span class="tick" aria-hidden="true"></span>The picture<span class="label-rule" aria-hidden="true"></span></p>
+            <p class="label"><span class="tick" aria-hidden="true"></span>Overview<span class="label-rule" aria-hidden="true"></span></p>
             <p id="synth-overview"></p>
           </div>
           <div class="block" id="synth-themes-block">
-            <p class="label"><span class="tick" aria-hidden="true"></span>Recurring themes<span class="label-rule" aria-hidden="true"></span><span class="count mono" id="synth-theme-count"></span></p>
+            <p class="label"><span class="tick" aria-hidden="true"></span>Themes<span class="label-rule" aria-hidden="true"></span><span class="count mono" id="synth-theme-count"></span></p>
             <ol id="synth-themes" class="rail-list"></ol>
           </div>
           <div class="block" id="synth-conflicts-block">
-            <p class="label"><span class="tick" aria-hidden="true"></span>Where sources disagree<span class="label-rule" aria-hidden="true"></span></p>
+            <p class="label"><span class="tick" aria-hidden="true"></span>Disagreements<span class="label-rule" aria-hidden="true"></span></p>
             <ul id="synth-conflicts"></ul>
           </div>
           <div class="block" id="synth-gaps-block">
-            <p class="label"><span class="tick" aria-hidden="true"></span>Still missing<span class="label-rule" aria-hidden="true"></span></p>
+            <p class="label"><span class="tick" aria-hidden="true"></span>Gaps<span class="label-rule" aria-hidden="true"></span></p>
             <ul id="synth-gaps"></ul>
           </div>
           <div id="synth-actions">
@@ -194,24 +197,53 @@
         </div>
       </section>
 
-      <!-- ── SETTINGS ───────────────────────────────────────────────────── -->
-      <section id="view-settings" class="view view-overlay" aria-label="Settings">
-
+      <!-- ── PLANS ──────────────────────────────────────────────────────── -->
+      <section id="view-plans" class="view view-overlay" aria-label="Plans">
         <div class="group">
-          <p class="label"><span class="tick" aria-hidden="true"></span>Plan<span class="label-rule" aria-hidden="true"></span></p>
+          <p class="label"><span class="tick" aria-hidden="true"></span><span id="plan-label">Balance</span><span class="label-rule" aria-hidden="true"></span></p>
           <div id="plan-row">
             <div id="plan-text">
               <p id="plan-name">Free</p>
-              <p id="plan-sub" class="mono"></p>
+              <p id="plan-sub"></p>
             </div>
-            <button id="plan-upgrade" class="sel-act is-primary" type="button">Upgrade — $4/mo</button>
+            <button id="plan-manage" class="sel-collect" type="button" hidden>Manage plan</button>
           </div>
           <div class="meter"><div id="plan-meter" class="meter-fill"></div></div>
         </div>
 
+        <div class="group">
+          <p class="label"><span class="tick" aria-hidden="true"></span><span id="plans-label">Plans</span><span class="label-rule" aria-hidden="true"></span></p>
+          <p id="plan-failed" hidden>Last payment didn't go through · nothing charged</p>
+          <div id="plan-list"></div>
+          <p id="plan-error" class="select-note is-error"></p>
+          <p class="select-note plan-note" title="A video over 15 minutes counts as 2 and is read up to its first 30 minutes. Combining counts as 1. Plans renew monthly. Checkout by Dodo Payments.">Over 15 min counts as 2 · Packs last a year · Cancel anytime</p>
+          <div id="restore">
+            <button id="restore-toggle" type="button" aria-expanded="false" aria-controls="restore-body">Restore purchase</button>
+            <div id="restore-body" hidden>
+              <div id="license-row">
+                <input id="license-key" class="search-input" type="text" placeholder="Key from your receipt email" autocomplete="off" spellcheck="false" aria-label="Key from your receipt email" title="Bought on another browser? Paste the key from your receipt email.">
+                <button id="license-go" class="sel-act is-primary" type="button">Restore</button>
+              </div>
+              <p id="license-status" class="select-note"></p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── SETTINGS ───────────────────────────────────────────────────── -->
+      <section id="view-settings" class="view view-overlay" aria-label="Settings">
+
+        <div class="group" id="settings-credits">
+          <p class="label"><span class="tick" aria-hidden="true"></span>Plan<span class="label-rule" aria-hidden="true"></span></p>
+          <div id="settings-credits-row">
+            <p id="settings-credits-text"></p>
+            <button id="settings-plans" class="sel-act is-primary" type="button">Plans</button>
+          </div>
+        </div>
+
         <div class="group" id="vault-group">
           <p class="label"><span class="tick" aria-hidden="true"></span>Markdown folder<span class="label-rule" aria-hidden="true"></span></p>
-          <p class="about-body" id="vault-blurb">Keep a copy of every summary as a Markdown file in a folder you choose — an Obsidian vault, Dropbox, anywhere. Written on your machine, synced whenever you open this popup.</p>
+          <p class="about-body" id="vault-blurb" title="An Obsidian vault, Dropbox, anywhere. Written on your machine, synced whenever you open this popup.">Every summary as a Markdown file.</p>
           <div id="vault-row">
             <span id="vault-name" class="mono"></span>
             <div id="vault-actions">
@@ -229,7 +261,7 @@
 
         <div class="group">
           <p class="label"><span class="tick" aria-hidden="true"></span>About<span class="label-rule" aria-hidden="true"></span></p>
-          <p class="about-body">Roughcut summarizes YouTube videos, finds chapters, and surfaces clip-worthy moments. No account, no API key, nothing to configure.</p>
+          <p class="about-body" title="Payments are handled by Dodo Payments.">Summaries, chapters and clips for YouTube. No account needed.</p>
         </div>
 
       </section>
@@ -237,15 +269,9 @@
 
     <!-- ══ FOOTER ══════════════════════════════════════════════════════════ -->
     <footer id="footer">
-      <div id="footer-free">
-        <button id="upgrade-btn" class="primary" type="button">
-          <span>Upgrade to Pro</span>
-          <span class="pricecap mono">$4/mo</span>
-        </button>
-      </div>
-      <div id="footer-pro" hidden>
-        <span class="footer-pro-text">Pro · thanks</span>
-        <button id="manage-btn" class="linkish mono" type="button">Manage</button>
+      <div id="footer-row">
+        <p id="footer-credits"></p>
+        <button id="footer-get" class="primary" type="button">Get more</button>
       </div>
     </footer>
 

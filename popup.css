@@ -498,32 +498,8 @@ ol, ul { list-style: none; }
   box-shadow: inset 0 1px 0 var(--yts-inset-hi);
   margin-bottom: 14px;
 }
-.empty .state-title { margin-bottom: 6px; }
-.empty .state-body { max-width: 330px; }
-
-.steps {
-  margin-top: 18px;
-  padding-top: 14px;
-  border-top: 1px solid var(--yts-hairline);
-  display: grid;
-  gap: 8px;
-}
-.steps li {
-  display: grid;
-  grid-template-columns: 20px 1fr;
-  gap: 10px;
-  align-items: baseline;
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--yts-text-dim);
-}
-.step-n {
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--yts-em-300);
-  text-align: right;
-}
+.empty .state-title { margin-bottom: 4px; }
+.empty .state-body { max-width: 330px; color: var(--yts-text-dim); }
 
 /* ═══ DETAIL VIEW ═════════════════════════════════════════════════════════ */
 #view-detail {
@@ -722,7 +698,31 @@ ol, ul { list-style: none; }
 .ghost.is-open-action:hover { border-color: var(--yts-em-edge); background: var(--yts-em-tint); color: var(--yts-em-200); }
 
 /* ═══ SETTINGS VIEW ═══════════════════════════════════════════════════════ */
-#view-settings { padding: 14px 0 18px; }
+#view-settings,
+#view-plans { padding: 14px 0 18px; }
+
+#settings-credits-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+#settings-credits-text { font-size: 12.5px; font-weight: 500; color: var(--yts-text); font-variant-numeric: tabular-nums; }
+#settings-credits-row .sel-act { flex: none; padding: 0 14px; }
+
+/* Home credit nudge. Neutral ground, emerald only on the button: gold marks
+   the paid tier, and this is an offer, not a status. It shows only when free
+   videos are nearly gone. */
+#credit-nudge {
+  margin: 10px 12px 2px;
+  padding: 10px 10px 10px 14px;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  border: 1px solid var(--yts-border);
+  border-radius: var(--yts-r-md);
+  background: var(--yts-surface-1);
+  box-shadow: inset 0 1px 0 var(--yts-inset-hi);
+}
+#credit-nudge[hidden] { display: none; }
+#credit-nudge-text { min-width: 0; }
+#credit-nudge-title { font-size: 12.5px; font-weight: 600; color: var(--yts-text); font-variant-numeric: tabular-nums; }
+#credit-nudge-body { font-size: 11.5px; color: var(--yts-text-dim); line-height: 1.4; margin-top: 1px; font-variant-numeric: tabular-nums; }
+#credit-nudge-body:empty { display: none; }
+#credit-nudge .sel-act { flex: none; height: 28px; padding: 0 14px; }
 
 .group { padding: 0 12px; }
 .group + .group {
@@ -858,9 +858,108 @@ ol, ul { list-style: none; }
 .row.is-selected { background: var(--yts-em-tint); }
 
 #plan-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-#plan-name { font-size: 13px; font-weight: 600; color: var(--yts-text); }
-#plan-sub  { font-size: 11px; color: var(--yts-text-dim); margin-top: 2px; }
-#plan-upgrade { flex: none; width: auto; padding: 0 12px; }
+#plan-name { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.3; color: var(--yts-text); }
+#plan-sub  { font-size: 12px; color: var(--yts-text-dim); margin-top: 1px; font-variant-numeric: tabular-nums; }
+#plan-manage {
+  flex: none; align-self: center;
+  height: 28px; padding: 0 12px;
+  border-style: solid; border-color: var(--yts-border);
+  border-radius: var(--yts-r-sm);
+  color: var(--yts-text-muted);
+}
+#plan-manage:hover { color: var(--yts-text); border-color: var(--yts-border-strong); }
+
+/* Plans read as one ruled table: name, videos and price on fixed tabular
+   columns so prices compare straight down. Gold appears once, as a word. */
+#plan-list {
+  display: flex; flex-direction: column;
+  border: 1px solid var(--yts-border);
+  border-radius: var(--yts-r-md);
+  background: var(--yts-surface-1);
+  box-shadow: inset 0 1px 0 var(--yts-inset-hi);
+  overflow: hidden;
+}
+#plan-list:empty { display: none; }
+.plan {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 76px 66px;
+  align-items: baseline;
+  column-gap: 12px;
+  width: 100%;
+  min-height: 42px;
+  padding: 12px 14px;
+  text-align: left;
+  transition: background var(--yts-dur-1) var(--yts-ease);
+}
+.plan + .plan { border-top: 1px solid var(--yts-hairline); }
+.plan:hover:not(:disabled) { background: var(--yts-surface-2); }
+.plan:hover:not(:disabled) .plan-price { color: var(--yts-em-200); }
+.plan:focus-visible { border-radius: 0; box-shadow: inset 0 0 0 1px var(--yts-em-400); }
+.plan:disabled { opacity: 0.6; cursor: progress; }
+.plan-name {
+  font-size: 13px; font-weight: 600; letter-spacing: -0.005em; color: var(--yts-text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.plan.is-best .plan-name::after {
+  content: "Popular";
+  margin-left: 8px;
+  font-size: 9.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
+  vertical-align: 1px;
+  color: var(--yts-gold-300);
+}
+.plan-credits {
+  font-size: 12px; text-align: right; white-space: nowrap;
+  color: var(--yts-text-dim); font-variant-numeric: tabular-nums;
+}
+.plan-price {
+  font-size: 13px; font-weight: 600; text-align: right; white-space: nowrap;
+  font-variant-numeric: tabular-nums; color: var(--yts-text);
+  transition: color var(--yts-dur-1) var(--yts-ease);
+}
+/* The period sits in a fixed slot so every dollar amount ends on one column. */
+.plan-price small {
+  display: inline-block; width: 28px; margin-left: 2px; text-align: left;
+  font-size: 10.5px; font-weight: 500; color: var(--yts-text-dim);
+}
+.plan-note { margin-top: 10px; font-size: 11px; line-height: 1.5; color: var(--yts-text-dim); cursor: help; }
+.select-note.is-error { color: var(--yts-danger); margin-top: 8px; }
+
+/* A failed checkout, said once above the plans: what happened, then the
+   reassurance. The dot carries the alarm so the words can stay quiet. */
+#plan-failed {
+  display: flex; align-items: center; gap: 7px;
+  margin-bottom: 10px;
+  font-size: 11.5px; color: var(--yts-text-muted);
+}
+#plan-failed::before {
+  content: ""; flex: none;
+  width: 5px; height: 5px; border-radius: 99px;
+  background: var(--yts-danger);
+}
+#plan-failed[hidden] { display: none; }
+
+/* Restoring a purchase is rare, so it waits behind one quiet link. */
+#restore { margin-top: 12px; }
+#restore-toggle {
+  padding: 0;
+  font-size: 11px;
+  color: var(--yts-text-dim);
+  text-decoration: underline;
+  text-decoration-color: var(--yts-border-strong);
+  text-underline-offset: 3px;
+}
+#restore-toggle:hover { color: var(--yts-em-300); }
+#restore-toggle:focus-visible { outline: none; box-shadow: var(--yts-focus-ring); border-radius: 2px; }
+#restore-toggle[aria-expanded="true"] { color: var(--yts-text-muted); text-decoration: none; }
+#restore-body { margin-top: 8px; }
+#restore-body[hidden] { display: none; }
+
+#license-row { display: flex; gap: 6px; }
+#license-row .search-input { padding-left: 10px; font-family: var(--yts-mono); font-size: 11px; }
+#license-row .sel-act { flex: none; padding: 0 12px; height: 30px; }
+#license-status { margin-top: 6px; }
+#license-status.is-ok { color: var(--yts-em-300); }
+#license-status.is-bad { color: var(--yts-danger); }
 .about-body { font-size: 12px; color: var(--yts-text-muted); line-height: 1.6; }
 .meter { height: 3px; margin-top: 10px; border-radius: 99px; background: var(--yts-surface-sunk); overflow: hidden; }
 .meter-fill { height: 100%; background: var(--yts-em-400); border-radius: 99px; transition: width var(--yts-dur-2) var(--yts-ease); }
@@ -937,6 +1036,8 @@ ol, ul { list-style: none; }
 #view-library { display: flex; flex-direction: column; min-height: 0; }
 #view-library > #library-list,
 #view-library > #queue-list { flex: 1 1 auto; }
+/* An empty list must not claim the height, or the empty state sinks to the floor. */
+#view-library > #library-list:empty { flex: 0 0 auto; margin: 0; padding: 0; }
 #view-synthesis { padding: 14px; overflow-y: auto; }
 #view-synthesis .block { margin-bottom: 18px; }
 .d-panel { padding: 0 14px 14px; }
@@ -1059,8 +1160,17 @@ ol, ul { list-style: none; }
   color: var(--yts-text-faint);
 }
 
-#footer-pro { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.footer-pro-text { font-size: 11px; color: var(--yts-gold-300); }
+#footer-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+#footer-credits { font-size: 12px; color: var(--yts-text-dim); font-variant-numeric: tabular-nums; }
+#footer-credits .n {
+  font-weight: 600; font-variant-numeric: tabular-nums;
+  color: var(--yts-text);
+}
+#footer-get { width: auto; flex: none; padding: 0 14px; }
+#app.is-paid #footer-get,
+#app.has-credit-nudge[data-view="library"] #footer-get { background: transparent; border-color: var(--yts-border); color: var(--yts-text-muted); }
+#app.is-paid #footer-get:hover,
+#app.has-credit-nudge[data-view="library"] #footer-get:hover { color: var(--yts-text); border-color: var(--yts-border-strong); }
 .linkish {
   font-size: 11px;
   color: var(--yts-text-dim);
@@ -1146,17 +1256,20 @@ ol, ul { list-style: none; }
 #vault-status { margin-top: 8px; }
 
 /* ═══ FOLDER NUDGE ═════════════════════════════════════════════════════════ */
+/* Same shape as the credit nudge. Gold stays with the paid tier. */
 #vault-nudge {
   margin: 10px 12px 2px;
-  padding: 13px 14px;
-  border: 1px solid var(--yts-gold-edge);
+  padding: 12px 14px;
+  border: 1px solid var(--yts-border);
   border-radius: var(--yts-r-md);
-  background: var(--yts-gold-tint);
+  background: var(--yts-surface-1);
+  box-shadow: inset 0 1px 0 var(--yts-inset-hi);
 }
-#nudge-title { font-size: 13px; font-weight: 600; color: var(--yts-gold-200); margin-bottom: 4px; }
-#nudge-body { font-size: 12px; color: var(--yts-text-muted); line-height: 1.55; }
-#nudge-actions { display: flex; gap: 6px; margin-top: 11px; }
-#nudge-actions .sel-act { flex: none; padding: 0 12px; }
+#nudge-title { font-size: 12.5px; font-weight: 600; color: var(--yts-text); }
+#nudge-body { font-size: 11.5px; color: var(--yts-text-dim); line-height: 1.4; margin-top: 1px; }
+#nudge-actions { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+#nudge-actions .sel-act { flex: none; height: 28px; padding: 0 14px; }
+#nudge-actions .sel-collect { height: 28px; border: 0; padding: 0 8px; }
 
 #storage-row { margin-top: 12px; }
 #storage-label { font-size: 10.5px; color: var(--yts-text-faint); }

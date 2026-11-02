@@ -3,13 +3,12 @@
    URL, summary text) is untrusted: it is written with textContent only, never
    innerHTML, and every URL is re-validated against an allowlist before use. */
 
-import { listLibrary, deleteFromLibrary, relativeTime, saveToLibrary } from './lib/library.js';
+import { listLibrary, deleteFromLibrary, relativeTime, updateLibraryEntry } from './lib/library.js';
 import {
-  listQueue, removeFromQueue,
+  listQueue, isQueued, removeFromQueue,
   listCollections, createCollection, assignToCollection,
 } from './lib/collections.js';
-import { getProStatus } from './lib/storage.js';
-import { FREE_PER_MONTH } from './lib/api.js';
+import { PLANS, FREE_CREDITS } from './lib/api.js';
 import * as vault from './lib/vault.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -23,10 +22,15 @@ let activeState = 'all';
 let activeCollection = null;
 let currentEntry = null;
 let synthesis = null;
-let isPro = false;
-let remaining = FREE_PER_MONTH;
+let account = null;
 let confirmTimer = null;
+let batchRunning = false;
+let batchNote = '';
+let combineRunning = false;
 const selected = new Set();
+
+// The server refuses more than this in one synthesis.
+const MAX_COMBINE = 12;
 
 // ── DOM helpers ──────────────────────────────────────────────────────────────
 function el(tag, className, text) {
@@ -94,8 +98,10 @@ function setView(name) {
   $('view-detail').classList.toggle('is-open', name === 'detail');
   $('view-synthesis').classList.toggle('is-open', name === 'synthesis');
   $('view-settings').classList.toggle('is-open', name === 'settings');
+  $('view-plans').classList.toggle('is-open', name === 'plans');
+  $('footer-get').hidden = name === 'plans';
   $('view-name').textContent =
-    name === 'settings' ? 'Settings' : name === 'detail' ? 'Summary' : name === 'synthesis' ? 'Synthesis' : '';
+    { settings: 'Settings', plans: 'Plans', detail: 'Summary', synthesis: 'Synthesis' }[name] || '';
 }
 
 // ── Library + queue ──────────────────────────────────────────────────────────
@@ -166,6 +172,7 @@ function buildRow(entry, summarized) {
     ev.stopPropagation();
     if (selected.has(entry.videoId)) selected.delete(entry.videoId);
     else selected.add(entry.videoId);
+    batchNote = '';
     li.classList.toggle('is-selected', selected.has(entry.videoId));
     renderSelectBar();
   });
@@ -197,7 +204,7 @@ function buildRow(entry, summarized) {
   if (entry.summary) bits.push('Summary');
   if (entry.chapters?.length) bits.push(plural(entry.chapters.length, 'chapter'));
   if (entry.clips?.length) bits.push(plural(entry.clips.length, 'clip'));
-  main.appendChild(el('p', 'row-pts', bits.length ? bits.join(' · ') : 'Not summarized yet'));
+  main.appendChild(el('p', 'row-pts', bits.length ? bits.join(' · ') : 'Not summarized'));
 
   li.append(box, thumb, main, del);
 
@@ -311,58 +318,148 @@ function renderSelectBar() {
   $('select-count').textContent = `${picked.length} selected`;
 
   const sum = $('act-summarize');
-  sum.disabled = pending === 0;
-  sum.textContent = pending ? `Summarize ${pending}` : 'All summarized';
+  // Mid-batch the label is the progress counter, which summarizeSelected owns.
+  if (batchRunning) {
+    sum.disabled = true;
+  } else {
+    sum.disabled = pending === 0;
+    sum.textContent = pending ? `Summarize ${pending}` : 'All summarized';
+  }
 
   const comb = $('act-combine');
-  comb.disabled = done < 2;
-  comb.textContent = done >= 2 ? `Combine ${done}` : 'Combine into one';
+  comb.disabled = done < 2 || done > MAX_COMBINE || combineRunning;
+  comb.textContent = done >= 2 ? `Combine ${done}` : 'Combine';
 
   $('select-note').textContent =
-    done < 2 && pending ? 'Summarize at least two to combine them.'
-    : pending ? `${pending} not summarized yet — each uses one summary.` : '';
+    batchNote ? batchNote
+    : done > MAX_COMBINE ? `Max ${MAX_COMBINE} to combine`
+    : done < 2 && pending ? 'Combine needs 2 summaries'
+    : pending ? 'Over 15 min counts as 2' : '';
+}
+
+// A video is paid wholly from the free or wholly from the paid balance, never
+// both, so refusing one that counts as 2 says nothing about the next one.
+function canAffordOne(a) {
+  return (a?.free ?? 0) >= 1 || Boolean(a?.linked && typeof a.paid === 'number' && a.paid >= 1);
 }
 
 async function summarizeSelected() {
+  if (batchRunning) return;
   const picked = selectedEntries().filter(e => !e.summarized);
   if (!picked.length) return;
+  batchRunning = true;
+  batchNote = '';
   const btn = $('act-summarize');
   btn.disabled = true;
-  let n = 0;
-  for (const e of picked) {
-    btn.textContent = `Summarizing ${++n}/${picked.length}…`;
-    try {
-      const res = await chrome.runtime.sendMessage({ type: 'SUMMARIZE_WITH_URL', videoId: e.videoId });
-      if (res?.summary) {
-        await saveToLibrary({ ...e, summary: res.summary });
-        await removeFromQueue(e.videoId);
-      }
-    } catch { /* one failure should not abort the batch */ }
+  let n = 0, done = 0, needsTwo = 0, failed = 0, gone = 0;
+  let stoppedBy = null;
+  try {
+    for (const e of picked) {
+      btn.textContent = `Summarizing ${++n}/${picked.length}…`;
+      // Deleted or deselected while earlier ones ran: summarizing it anyway
+      // would count a video the user took back.
+      if (!selected.has(e.videoId) || !await isQueued(e.videoId)) { gone++; continue; }
+      try {
+        const res = await chrome.runtime.sendMessage({ type: 'SUMMARIZE_WITH_URL', videoId: e.videoId });
+        if (res?.summary) {
+          await updateLibraryEntry(e, {
+            summary: res.summary, chapters: res.chapters || [], clips: res.clips || [], model: res.model,
+          });
+          await removeFromQueue(e.videoId);
+          done++;
+        } else if (PAYWALL.has(res?.error)) {
+          // The shared-network cap blocks every free video alike, and a refused
+          // video that counts as 1 means nothing cheaper is left to try.
+          if (res.error !== 'RATE_LIMITED_NETWORK' && res.needed !== 1 && canAffordOne(res.account)) {
+            needsTwo++;
+            continue;
+          }
+          stoppedBy = res.error;
+          break;
+        } else {
+          failed++;
+        }
+      } catch { failed++; /* one failure should not abort the batch */ }
+    }
+  } finally {
+    batchRunning = false;
+    renderSelectBar();
   }
+
+  const total = picked.length - gone;
+  const bits = [stoppedBy ? `${done} of ${total} done` : `${done} done`];
+  // Each of these counts as 2 and only 1 was left, so length is the reason.
+  if (needsTwo) bits.push(`${needsTwo} skipped (over 15 min)`);
+  if (failed) bits.push(`${failed} failed`);
+  batchNote = total ? bits.join(' · ') : '';
+
   await reload();
+  await loadAccount();
+  // Running out mid-batch is the one failure worth interrupting for: every
+  // remaining video would fail the same way.
+  if (stoppedBy) {
+    setView('plans');
+    $('plan-error').textContent = `${ERRORS[stoppedBy]} ${batchNote}`;
+  }
 }
 
 async function combineSelected() {
+  if (combineRunning) return;
   const picked = selectedEntries().filter(e => e.summarized);
-  if (picked.length < 2) return;
+  if (picked.length < 2 || picked.length > MAX_COMBINE) return;
+  combineRunning = true;
+  renderSelectBar();
   synthesis = null;
   $('synth-body').hidden = true;
   $('synth-error').hidden = true;
   $('synth-loading').hidden = false;
   setView('synthesis');
+  let res = null;
   try {
-    const res = await chrome.runtime.sendMessage({
+    res = await chrome.runtime.sendMessage({
       type: 'SYNTHESIZE',
-      entries: picked.map(e => ({ title: e.title, channel: e.channel, summary: e.summary })),
+      entries: picked.map(e => ({ videoId: e.videoId, title: e.title, channel: e.channel, summary: e.summary })),
     });
-    if (res?.error) throw new Error(res.error);
+  } catch { /* shown below as a generic failure */ }
+  combineRunning = false;
+  renderSelectBar();
+
+  if (res?.synthesis) {
     synthesis = { data: res.synthesis, sources: picked };
     renderSynthesis();
-  } catch (err) {
+    // The background keeps the result for a popup that closed mid-run. Left
+    // unseen only if the user already backed out of this view.
+    if ($('app').dataset.view === 'synthesis') markSynthesisSeen().catch(() => {});
+  } else {
     $('synth-loading').hidden = true;
-    $('synth-error-msg').textContent = err?.message || 'Something went wrong.';
+    $('synth-error-msg').textContent = errorText(res);
     $('synth-error').hidden = false;
   }
+  loadAccount();
+}
+
+const SYNTH_KEY = 'last_synthesis';
+const SYNTH_FRESH_MS = 86_400_000;
+
+async function markSynthesisSeen() {
+  const { [SYNTH_KEY]: s } = await chrome.storage.local.get(SYNTH_KEY).catch(() => ({}));
+  if (s && s.seen === false) await chrome.storage.local.set({ [SYNTH_KEY]: { ...s, seen: true } });
+}
+
+// A popup closes the moment it loses focus, taking a running combine's reply
+// with it. The background saves that result, and it is shown here once.
+async function openPendingSynthesis() {
+  const { [SYNTH_KEY]: s } = await chrome.storage.local.get(SYNTH_KEY).catch(() => ({}));
+  if (!s || s.seen !== false || $('app').dataset.view !== 'library') return;
+  const at = s.at ?? s.createdAt ?? s.savedAt;
+  const data = s.synthesis ?? s.data;
+  if (!(Date.now() - at < SYNTH_FRESH_MS) || !data || typeof data !== 'object') return;
+  const sources = [s.sources, s.entries].find(Array.isArray) || [];
+  await chrome.storage.local.set({ [SYNTH_KEY]: { ...s, seen: true } });
+  synthesis = { data, sources };
+  $('synth-error').hidden = true;
+  renderSynthesis();
+  setView('synthesis');
 }
 
 function renderCollectPicker() {
@@ -461,7 +558,7 @@ function renderDetailClips(entry) {
   }
 }
 
-const slug = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
+const slug = (s) => (s || '').toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60);
 
 function formatText(e) {
   return `${e.title}\n${safeWatchUrl(e)}\n\nKEY TAKEAWAYS\n${takeawaysOf(e).map(t => `• ${t}`).join('\n')}\n\nSUMMARY\n${e.summary?.fullSummary || ''}`;
@@ -539,29 +636,221 @@ function renderSynthesis() {
 function synthesisText() {
   if (!synthesis) return '';
   const { data, sources } = synthesis;
-  const L = ['THE PICTURE', data.overview, ''];
-  if (data.themes?.length) { L.push('RECURRING THEMES'); data.themes.forEach((t, i) => L.push(`${i + 1}. ${t.title} — ${t.detail}`)); L.push(''); }
-  if (data.conflicts?.length) { L.push('WHERE SOURCES DISAGREE'); data.conflicts.forEach(c => L.push(`• ${c.topic}: ${c.detail}`)); L.push(''); }
-  if (data.gaps?.length) { L.push('STILL MISSING'); data.gaps.forEach(g => L.push(`• ${g}`)); L.push(''); }
+  const L = ['OVERVIEW', data.overview, ''];
+  if (data.themes?.length) { L.push('THEMES'); data.themes.forEach((t, i) => L.push(`${i + 1}. ${t.title} — ${t.detail}`)); L.push(''); }
+  if (data.conflicts?.length) { L.push('DISAGREEMENTS'); data.conflicts.forEach(c => L.push(`• ${c.topic}: ${c.detail}`)); L.push(''); }
+  if (data.gaps?.length) { L.push('GAPS'); data.gaps.forEach(g => L.push(`• ${g}`)); L.push(''); }
   L.push('SOURCES');
   sources.forEach((s, i) => L.push(`[${i + 1}] ${s.title}`));
   return L.join('\n');
 }
 
-// ── Plan ─────────────────────────────────────────────────────────────────────
-function paintPlan() {
-  $('app').classList.toggle('is-pro', isPro);
-  $('pro-badge').hidden = !isPro;
-  $('footer-free').hidden = isPro;
-  $('footer-pro').hidden = !isPro;
+// ── Plan and balance ─────────────────────────────────────────────────────────
+const PAYWALL = new Set(['LIMIT_REACHED', 'NO_CREDITS', 'RATE_LIMITED_NETWORK']);
+const ERRORS = {
+  LIMIT_REACHED: 'Free videos used up.',
+  NO_CREDITS: 'No videos left.',
+  RATE_LIMITED_NETWORK: 'Network free limit reached.',
+  RATE_LIMITED: 'Too many tries. Try later.',
+  BILLING_UNAVAILABLE: 'Checkout is down. Try again shortly.',
+  NETWORK: 'No connection. Check your internet.',
+  KEY_NOT_FOUND: "That key didn't work",
+  KEY_INACTIVE: 'That plan has ended',
+  KEY_LIMIT: 'Key used on 3 browsers',
+  NEED_TWO_VIDEOS: 'Select two summarized videos.',
+  TOO_MANY_VIDEOS: `Max ${MAX_COMBINE} videos.`,
+  UPSTREAM_FAILED: 'No response. Try again.',
+  CAPACITY: 'Busy right now. Try again shortly.',
+  IN_PROGRESS: 'Already running. Try again shortly.',
+  MODEL_DECLINED: 'The AI declined this. Try in a few hours.',
+  TRUNCATED_RESPONSE: 'Answer cut off. Try again.',
+  BAD_JSON: 'Unreadable answer. Try again.',
+  BAD_SHAPE: 'Unreadable answer. Try again.',
+  EMPTY_RESPONSE: 'Empty answer. Try again.',
+  NOT_LINKED: 'No purchase on this browser yet.',
+  BAD_PLAN: 'Plan unavailable. Pick another.',
+  ALREADY_SUBSCRIBED: 'Already subscribed. Use Manage plan.',
+};
+const GENERIC_ERROR = 'Something went wrong. Try again.';
 
-  $('plan-name').textContent = isPro ? 'Pro' : 'Free';
-  $('plan-sub').textContent = isPro ? 'Unlimited' : `${remaining} of ${FREE_PER_MONTH} left this month`;
-  $('plan-upgrade').hidden = isPro;
-  $('plan-meter').style.width = isPro ? '100%' : `${Math.round((remaining / FREE_PER_MONTH) * 100)}%`;
+// Users never see a raw code. "Not counted" is only ever the server's word:
+// `charged` is 0 exactly when nothing was kept, and a paywall never charged.
+function errorText(res) {
+  const code = typeof res === 'string' ? res : res?.error;
+  const text = ERRORS[code] || GENERIC_ERROR;
+  return res?.charged === 0 && !PAYWALL.has(code) ? `${text} Not counted.` : text;
 }
 
-const upgrade = () => { try { chrome.runtime.sendMessage({ type: 'OPEN_UPGRADE_PAGE' }); } catch { /* no-op */ } };
+const PLAN_NAMES = { starter: 'Starter', standard: 'Standard', pro: 'Pro' };
+const LIVE = new Set(['active', 'on_hold', 'past_due']);
+
+function shortDate(iso) {
+  const d = iso ? new Date(iso) : null;
+  return d && !Number.isNaN(d.getTime()) ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+}
+
+// The plan's state in two words, so a held or overdue plan never reads as
+// "renews" when it may not.
+function planState(a) {
+  if (a.status === 'on_hold') return 'on hold';
+  if (a.status === 'past_due') return 'payment due';
+  return a.renewsAt ? `renews ${shortDate(a.renewsAt)}` : '';
+}
+
+function paintPlan() {
+  const a = account || { free: FREE_CREDITS, freeLimit: FREE_CREDITS, linked: false, paid: null };
+  // A linked balance of null means "not known right now". It shows as "…" and
+  // no total is claimed, so a paying user never sees a false zero.
+  const paidKnown = !a.linked || typeof a.paid === 'number';
+  const paid = a.linked && paidKnown ? a.paid : 0;
+  const subscribed = a.linked && LIVE.has(a.status) && PLAN_NAMES[a.plan];
+  const total = paid + a.free;
+  const shown = paidKnown ? total : '…';
+  const left = `${shown} video${shown === 1 ? '' : 's'} left`;
+
+  $('app').classList.toggle('is-paid', Boolean(a.linked));
+  $('pro-badge').hidden = !subscribed;
+  $('pro-badge').textContent = subscribed ? PLAN_NAMES[a.plan] : '';
+
+  // Lead with what the user has: the plan they pay for, else what they hold.
+  const limit = a.freeLimit || FREE_CREDITS;
+  $('plan-label').textContent = subscribed ? 'Current plan' : 'Balance';
+  $('plan-name').textContent = subscribed ? PLAN_NAMES[a.plan] : a.linked ? left : 'Free';
+  const bits = [];
+  if (subscribed) bits.push(left, planState(a));
+  else if (!a.linked) {
+    bits.push(`${a.free} of ${limit} free`);
+    if (a.free < limit && a.resetsOn) bits.push(`resets ${shortDate(a.resetsOn)}`);
+  }
+  $('plan-sub').textContent = bits.filter(Boolean).join(' · ');
+  $('plan-text').title = a.linked ? `${paidKnown ? paid : '…'} paid · ${a.free} of ${limit} free this month` : '';
+  $('plan-manage').hidden = !subscribed;
+  // With a plan, the only thing left to buy is a Pack.
+  $('plans-label').textContent = subscribed ? 'Top up' : 'Plans';
+  $('plan-failed').hidden = a.checkout !== 'failed';
+  // The meter measures the free allowance; a paid balance has no ceiling to fill.
+  $('plan-meter').parentElement.hidden = Boolean(a.linked);
+  $('plan-meter').style.width = a.linked
+    ? '100%'
+    : `${Math.round((a.free / (a.freeLimit || FREE_CREDITS)) * 100)}%`;
+
+  const list = $('plan-list');
+  list.textContent = '';
+  for (const p of PLANS) {
+    // A second subscription would bill twice; switching happens in "Manage plan".
+    if (subscribed && p.id !== 'pack') continue;
+    const b = el('button', 'plan' + (p.best && !subscribed ? ' is-best' : ''));
+    b.type = 'button';
+    b.appendChild(el('span', 'plan-name', p.name));
+    b.appendChild(el('span', 'plan-credits', `${p.credits} videos`));
+    const price = el('span', 'plan-price', p.price);
+    price.appendChild(el('small', null, p.per === 'once' ? ' once' : p.per));
+    b.title = p.per === 'once' ? `${p.credits} videos, once. Use within a year.` : `${p.credits} videos every month.`;
+    b.appendChild(price);
+    b.addEventListener('click', () => billing(b, { type: 'CHECKOUT', plan: p.id }));
+    list.appendChild(b);
+  }
+
+  paintCreditNudge(a, paidKnown ? total : null);
+  $('settings-credits-text').textContent =
+    subscribed ? `${PLAN_NAMES[a.plan]} · ${shown} left`
+    : a.linked ? left
+    : `${a.free} of ${limit} free`;
+
+  const fc = $('footer-credits');
+  fc.textContent = '';
+  fc.appendChild(el('span', 'n', String(shown)));
+  fc.append(a.linked ? ` video${shown === 1 ? '' : 's'} left` : ` of ${limit} free`);
+  $('footer-get').textContent = subscribed ? 'Top up' : 'Get more';
+}
+
+// Shown on the home screen only when it matters: the last free video, none
+// left, or a paid balance about to run out. Otherwise the library stays clean.
+function paintCreditNudge(a, total) {
+  const box = $('credit-nudge');
+  const monthly = PLANS.find(p => p.per !== 'once');
+  const from = monthly ? `Plans from ${monthly.price}${monthly.per}` : '';
+  let title = '';
+  let body = '';
+  if (!a.linked && a.free === 0) {
+    const back = shortDate(a.resetsOn);
+    title = 'No free videos left';
+    body = back ? `Resets ${back}` : from;
+  } else if (!a.linked && a.free === 1) {
+    title = '1 free video left';
+    body = from;
+  } else if (a.linked && total !== null && total <= 3) {
+    title = total === 0 ? 'No videos left' : `${total} video${total === 1 ? '' : 's'} left`;
+    body = a.status === 'active' && a.renewsAt ? `Renews ${shortDate(a.renewsAt)}` : '';
+  }
+  box.hidden = !title;
+  // The nudge carries the offer; the footer button steps back so the view
+  // never shows two identical calls to action.
+  $('app').classList.toggle('has-credit-nudge', Boolean(title));
+  $('credit-nudge-title').textContent = title;
+  $('credit-nudge-body').textContent = body;
+  // One nudge at a time; the balance one is the more urgent.
+  if (title) $('vault-nudge').hidden = true;
+}
+
+async function billing(btn, message) {
+  $('plan-error').textContent = '';
+  btn.disabled = true;
+  try {
+    const res = await chrome.runtime.sendMessage(message);
+    if (res?.error) $('plan-error').textContent = errorText(res);
+  } catch {
+    $('plan-error').textContent = GENERIC_ERROR;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function activateKey() {
+  const input = $('license-key');
+  const status = $('license-status');
+  const key = input.value.trim();
+  status.className = 'select-note';
+  if (!key) { status.textContent = 'Paste the key first'; return; }
+  $('license-go').disabled = true;
+  status.textContent = 'Checking…';
+  try {
+    const res = await chrome.runtime.sendMessage({ type: 'ACTIVATE_LICENSE', key });
+    if (res?.error) {
+      status.className = 'select-note is-bad';
+      status.textContent = errorText(res);
+    } else {
+      input.value = '';
+      status.className = 'select-note is-ok';
+      status.textContent = 'Restored';
+      account = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' });
+      paintPlan();
+    }
+  } catch {
+    status.className = 'select-note is-bad';
+    status.textContent = GENERIC_ERROR;
+  } finally {
+    $('license-go').disabled = false;
+  }
+}
+
+// "Restore purchase" opens in place to the key field; nobody else sees it.
+function toggleRestore(open) {
+  const body = $('restore-body');
+  const next = open ?? body.hidden;
+  body.hidden = !next;
+  $('restore-toggle').setAttribute('aria-expanded', String(next));
+  if (next) $('license-key').focus({ preventScroll: true });
+}
+
+// Shows what is stored at once, then corrects it from the server — the
+// popup should never open on a spinner.
+async function loadAccount() {
+  account = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' }).catch(() => null);
+  paintPlan();
+  const fresh = await chrome.runtime.sendMessage({ type: 'REFRESH_ACCOUNT' }).catch(() => null);
+  if (fresh && typeof fresh.free === 'number') { account = fresh; paintPlan(); }
+}
 
 // ── Markdown folder ──────────────────────────────────────────────────────────
 let vaultHandle = null;
@@ -569,7 +858,7 @@ let vaultHandle = null;
 async function paintStorage() {
   const { bytes, pressure } = await vault.storageUsed();
   const pct = Math.min(100, Math.round(pressure * 100));
-  $('storage-label').textContent = `${vault.formatBytes(bytes)} stored in Chrome`;
+  $('storage-label').textContent = `${vault.formatBytes(bytes)} in Chrome`;
   const bar = $('storage-meter');
   bar.style.width = `${Math.max(2, pct)}%`;
   bar.style.background = pct >= 85 ? 'var(--yts-danger)' : pct >= 60 ? 'var(--yts-gold-400)' : 'var(--yts-em-400)';
@@ -577,13 +866,14 @@ async function paintStorage() {
   // Storage is uncapped, so this only matters once it is big enough to slow
   // the profile down — and then the folder is the honest remedy.
   if (pct >= 60 && !vaultHandle) {
-    paintVault('Getting large. A Markdown folder keeps these outside Chrome.');
+    paintVault('Filling up — connect a folder.');
   }
 }
 
 async function paintNudge() {
   const show = vault.isSupported() && await vault.shouldNudge(entries.length, Boolean(vaultHandle));
-  $('vault-nudge').hidden = !show;
+  // The credit nudge outranks this one; never stack two banners.
+  $('vault-nudge').hidden = !show || !$('credit-nudge').hidden;
 }
 
 function paintVault(status) {
@@ -602,13 +892,13 @@ function paintVault(status) {
 async function initVault() {
   if (!vault.isSupported()) return paintVault();
   vaultHandle = await vault.getFolder().catch(() => null);
-  paintVault(vaultHandle ? '' : 'No folder connected.');
+  paintVault(vaultHandle ? '' : 'Not connected');
 
   // Silent catch-up on open. Without permission we say so rather than failing
   // quietly, because the user's files would otherwise drift out of date unseen.
   if (vaultHandle) {
     if (await vault.folderReady(vaultHandle)) await syncVault(true);
-    else paintVault('Chrome needs permission again — press Export all.');
+    else paintVault('Press Export all to reconnect.');
   }
 }
 
@@ -626,7 +916,7 @@ async function chooseVault() {
 async function syncVault(silent = false) {
   if (!vaultHandle) return;
   if (!await vault.folderReady(vaultHandle, { prompt: !silent })) {
-    return paintVault('Permission denied — cannot write to that folder.');
+    return paintVault('No access. Press Export all to retry.');
   }
   if (!silent) paintVault('Writing…');
 
@@ -634,18 +924,23 @@ async function syncVault(silent = false) {
   paintVault(
     written === 0 && failed === 0 ? 'Nothing to export yet.'
     : failed ? `${written} written, ${failed} failed.`
-    : `${written} file${written === 1 ? '' : 's'} up to date in ${vaultHandle.name}.`
+    : `${written} file${written === 1 ? '' : 's'} synced`
   );
 }
 
 async function forgetVault() {
   await vault.forgetFolder();
   vaultHandle = null;
-  paintVault('Folder disconnected. Your files are untouched.');
+  paintVault('Disconnected. Files kept.');
 }
 
 // ── Wiring ───────────────────────────────────────────────────────────────────
 function wire() {
+  // #stack only ever shows one view at a time, but the browser will still
+  // scroll it sideways to reveal something focused inside a view that is
+  // sliding in. That has shoved the popup off-screen three times, so the
+  // container is pinned rather than patched call by call.
+  $('stack').addEventListener('scroll', () => { if ($('stack').scrollLeft) $('stack').scrollLeft = 0; });
   $('nav-settings').addEventListener('click', () => setView('settings'));
   $('nav-back').addEventListener('click', () => setView('library'));
 
@@ -704,24 +999,37 @@ function wire() {
   $('vault-sync').addEventListener('click', () => syncVault());
   $('vault-forget').addEventListener('click', forgetVault);
 
-  for (const id of ['plan-upgrade', 'upgrade-btn', 'manage-btn']) {
-    $(id)?.addEventListener('click', upgrade);
+  // Plans live on their own screen: nobody should have to find them inside
+  // Settings. Every "get more" entry point lands here.
+  for (const id of ['footer-get', 'credit-nudge-go', 'settings-plans']) {
+    $(id).addEventListener('click', () => setView('plans'));
   }
+  $('plan-manage').addEventListener('click', (ev) => billing(ev.currentTarget, { type: 'OPEN_PORTAL' }));
+  $('restore-toggle').addEventListener('click', () => toggleRestore());
+  $('license-go').addEventListener('click', activateKey);
+  // A disabled button swallows clicks but not Enter, so the in-flight guard is
+  // checked here too; a held key would otherwise fire one request per repeat.
+  $('license-key').addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' || ev.repeat || $('license-go').disabled) return;
+    activateKey();
+  });
 }
 
 async function init() {
   wire();
   setView('library');
 
-  const [pro, usage] = await Promise.all([
-    getProStatus(),
-    chrome.runtime.sendMessage({ type: 'GET_USAGE' }).catch(() => null),
-  ]);
-  isPro = Boolean(pro?.isPro);
-  if (typeof usage?.remaining === 'number') remaining = usage.remaining;
+  // The panel's "Restore purchase" link opens this page at #plans, so the
+  // key field is already open when it lands.
+  if (location.hash === '#plans') {
+    setView('plans');
+    toggleRestore(true);
+  }
 
-  paintPlan();
+  loadAccount();
   await reload();
+  // A deep link to Plans wins; the result keeps until the next ordinary open.
+  if (location.hash !== '#plans') await openPendingSynthesis().catch(() => {});
   await initVault();
   await paintStorage();
   await paintNudge();

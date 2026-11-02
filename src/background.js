@@ -1,5 +1,26 @@
-import { summarize as apiSummarize, chapters as apiChapters, clips as apiClips, synthesize as apiSynthesize, getRemaining } from './lib/api.js';
-import { getCachedSummary, setCachedSummary, getProStatus } from './lib/storage.js';
+import * as api from './lib/api.js';
+
+// Chrome only injects content scripts into pages loaded after install or
+// update, so a YouTube tab that was already open showed nothing until the
+// user refreshed it — which, right after installing, reads as "broken".
+// A Chrome or shared-module update changes nothing for the running copies,
+// and a tab that loaded after install already has the manifest's copy, so
+// each tab is asked first and only one with no live copy gets another.
+chrome.runtime.onInstalled.addListener(async ({ reason }) => {
+  if (reason !== 'install' && reason !== 'update') return;
+  const tabs = await chrome.tabs.query({ url: 'https://www.youtube.com/*' }).catch(() => []);
+  for (const tab of tabs) {
+    try {
+      const [probe] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: () => typeof window.__roughcutAlive === 'function' && window.__roughcutAlive(),
+      });
+      if (probe?.result === true) continue;
+      await chrome.scripting.insertCSS({ target: { tabId: tab.id }, files: ['sidebar.css'] });
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['dist/content.js'] });
+    } catch { /* discarded or not-yet-loaded tab: it gets the script on its next load */ }
+  }
+});
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   handleMessage(msg).then(sendResponse).catch(err => sendResponse({ error: err.message }));
@@ -8,42 +29,79 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
 async function handleMessage(msg) {
   switch (msg.type) {
-    case 'SUMMARIZE_WITH_URL':  return summarize(msg.videoId, msg.force);
-    case 'GET_CHAPTERS':        return apiChapters(msg.videoId);
-    case 'GET_CLIPS':           return apiClips(msg.videoId, msg.hotspots);
-    case 'SYNTHESIZE':          return apiSynthesize(msg.entries);
-    case 'GET_USAGE':           return getUsageStatus();
-    case 'CHECK_PRO_STATUS':    return getProStatus();
-    case 'OPEN_UPGRADE_PAGE':   return openUpgradePage();
-    case 'OPEN_OPTIONS':        return openOptionsPage();
-    default:                    throw new Error('UNKNOWN_MESSAGE_TYPE');
+    case 'ANALYZE':            return api.analyze(msg.videoId, { durationSec: msg.durationSec, hotspots: msg.hotspots });
+    // The popup's batch action. No player is open, so the server measures the
+    // length itself and settles the credit afterwards.
+    case 'SUMMARIZE_WITH_URL': return api.analyze(msg.videoId);
+    case 'SYNTHESIZE':         return synthesize(msg.entries);
+    case 'GET_ACCOUNT':        return api.getAccount();
+    case 'REFRESH_ACCOUNT':    return api.refreshAccount();
+    case 'CHECKOUT':           return startCheckout(msg.plan);
+    case 'OPEN_PORTAL':        return openPortal();
+    case 'ACTIVATE_LICENSE':   return api.activateLicense(msg.key);
+    case 'OPEN_TAB':           return openHandoffTab(msg.url);
+    case 'OPEN_PLANS':         return openPopupTab('plans');
+    case 'OPEN_OPTIONS':       return openPopupTab('');
+    default:                   throw new Error('UNKNOWN_MESSAGE_TYPE');
   }
 }
 
-async function summarize(videoId, force = false) {
-  if (!force) {
-    const cached = await getCachedSummary(videoId);
-    if (cached) return { summary: cached.summary, fromCache: true };
+// A combine takes long enough that the popup asking for it often closes first,
+// taking the reply with it, and the credit is spent either way. The result is
+// kept before replying so the popup can show it the next time it opens.
+async function synthesize(entries) {
+  const res = await api.synthesize(entries);
+  if (!res?.error && res?.synthesis) {
+    const sources = (Array.isArray(entries) ? entries : [])
+      .map(e => ({ videoId: e?.videoId, title: e?.title, channel: e?.channel }));
+    await chrome.storage.local
+      .set({ last_synthesis: { synthesis: res.synthesis, sources, at: Date.now(), seen: false } })
+      .catch(() => {});
   }
-
-  const result = await apiSummarize(videoId);
-  if (result.error) return result;
-
-  await setCachedSummary(videoId, result.summary);
-  return result;
+  return res;
 }
 
-async function getUsageStatus() {
-  const [remaining, pro] = await Promise.all([getRemaining(), getProStatus()]);
-  return { remaining, isPro: pro.isPro };
+// Only Dodo's own pages are opened from a server reply, so a compromised or
+// spoofed response cannot send someone to a lookalike payment page.
+function isDodoUrl(raw) {
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' && (u.hostname === 'dodopayments.com' || u.hostname.endsWith('.dodopayments.com'));
+  } catch {
+    return false;
+  }
 }
 
-async function openUpgradePage() {
-  await chrome.tabs.create({ url: 'https://extensionpay.com/extension/roughcut' });
+async function startCheckout(plan) {
+  const res = await api.checkout(plan);
+  if (res.error === 'ALREADY_SUBSCRIBED') return openPortal();
+  if (res.error) return res;
+  if (!isDodoUrl(res.url)) return { error: 'BILLING_UNAVAILABLE' };
+  await chrome.tabs.create({ url: res.url });
   return { ok: true };
 }
 
-async function openOptionsPage() {
-  await chrome.tabs.create({ url: chrome.runtime.getURL('popup.html') });
+async function openPortal() {
+  const res = await api.portal();
+  if (res.error) return res;
+  if (!isDodoUrl(res.url)) return { error: 'BILLING_UNAVAILABLE' };
+  await chrome.tabs.create({ url: res.url });
+  return { ok: true, portal: true };
+}
+
+// Only the three assistants the sidebar hands a summary to. A content script
+// can be reached by page script, so this must never open an arbitrary URL.
+const HANDOFF_HOSTS = new Set(['claude.ai', 'chatgpt.com', 'gemini.google.com']);
+
+async function openHandoffTab(raw) {
+  let u;
+  try { u = new URL(raw); } catch { return { error: 'BAD_URL' }; }
+  if (u.protocol !== 'https:' || !HANDOFF_HOSTS.has(u.hostname)) return { error: 'BAD_URL' };
+  await chrome.tabs.create({ url: u.toString() });
+  return { ok: true };
+}
+
+async function openPopupTab(hash) {
+  await chrome.tabs.create({ url: chrome.runtime.getURL(`popup.html${hash ? `#${hash}` : ''}`) });
   return { ok: true };
 }
