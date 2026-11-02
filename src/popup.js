@@ -698,7 +698,7 @@ function planState(a) {
 }
 
 function paintPlan() {
-  const a = account || { free: FREE_CREDITS, freeLimit: FREE_CREDITS, linked: false, paid: null };
+  const a = account || { free: FREE_CREDITS, freeLimit: FREE_CREDITS, signedIn: false, email: null, linked: false, paid: null };
   // A linked balance of null means "not known right now". It shows as "…" and
   // no total is claimed, so a paying user never sees a false zero.
   const paidKnown = !a.linked || typeof a.paid === 'number';
@@ -762,7 +762,9 @@ function paintPlan() {
   fc.appendChild(el('span', 'n', String(shown)));
   fc.append(a.linked ? ` video${shown === 1 ? '' : 's'} left` : ` of ${limit} free`);
   $('footer-get').textContent = subscribed ? 'Top up' : 'Get more';
+  paintAccount();
 }
+
 
 // Shown on the home screen only when it matters: the last free video, none
 // left, or a paid balance about to run out. Otherwise the library stays clean.
@@ -806,41 +808,28 @@ async function billing(btn, message) {
   }
 }
 
-async function activateKey() {
-  const input = $('license-key');
-  const status = $('license-status');
-  const key = input.value.trim();
-  status.className = 'select-note';
-  if (!key) { status.textContent = 'Paste the key first'; return; }
-  $('license-go').disabled = true;
-  status.textContent = 'Checking…';
-  try {
-    const res = await chrome.runtime.sendMessage({ type: 'ACTIVATE_LICENSE', key });
-    if (res?.error) {
-      status.className = 'select-note is-bad';
-      status.textContent = errorText(res);
-    } else {
-      input.value = '';
-      status.className = 'select-note is-ok';
-      status.textContent = 'Restored';
-      account = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' });
-      paintPlan();
-    }
-  } catch {
-    status.className = 'select-note is-bad';
-    status.textContent = GENERIC_ERROR;
-  } finally {
-    $('license-go').disabled = false;
-  }
+// Which Google account a purchase would belong to. Nothing to do before
+// buying: the sign-in happens on the way to the payment page.
+function paintAccount() {
+  const who = $('account-who');
+  const out = $('account-signout');
+  if (!who || !out) return;
+  const signedIn = Boolean(account && account.signedIn);
+  who.textContent = signedIn
+    ? (account.email ? `Signed in as ${account.email}` : 'Signed in with Google')
+    : 'Your plan follows your Google account, on any computer';
+  out.hidden = !signedIn;
 }
 
-// "Restore purchase" opens in place to the key field; nobody else sees it.
-function toggleRestore(open) {
-  const body = $('restore-body');
-  const next = open ?? body.hidden;
-  body.hidden = !next;
-  $('restore-toggle').setAttribute('aria-expanded', String(next));
-  if (next) $('license-key').focus({ preventScroll: true });
+async function signOutAccount() {
+  const out = $('account-signout');
+  out.disabled = true;
+  try {
+    await chrome.runtime.sendMessage({ type: 'SIGN_OUT' });
+    account = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' });
+    paintPlan();
+  } catch { /* the stored session is dropped either way on the next call */ }
+  finally { out.disabled = false; }
 }
 
 // Shows what is stored at once, then corrects it from the server — the
@@ -1005,26 +994,14 @@ function wire() {
     $(id).addEventListener('click', () => setView('plans'));
   }
   $('plan-manage').addEventListener('click', (ev) => billing(ev.currentTarget, { type: 'OPEN_PORTAL' }));
-  $('restore-toggle').addEventListener('click', () => toggleRestore());
-  $('license-go').addEventListener('click', activateKey);
-  // A disabled button swallows clicks but not Enter, so the in-flight guard is
-  // checked here too; a held key would otherwise fire one request per repeat.
-  $('license-key').addEventListener('keydown', (ev) => {
-    if (ev.key !== 'Enter' || ev.repeat || $('license-go').disabled) return;
-    activateKey();
-  });
+  $('account-signout').addEventListener('click', signOutAccount);
 }
 
 async function init() {
   wire();
   setView('library');
 
-  // The panel's "Restore purchase" link opens this page at #plans, so the
-  // key field is already open when it lands.
-  if (location.hash === '#plans') {
-    setView('plans');
-    toggleRestore(true);
-  }
+  if (location.hash === '#plans') setView('plans');
 
   loadAccount();
   await reload();

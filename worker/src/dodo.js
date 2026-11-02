@@ -135,36 +135,6 @@ export async function portalLink(env, customerId) {
   return null;
 }
 
-// Public endpoint: Dodo does not want our API key on it. Each successful call
-// uses one of the key's activations, so callers must not retry it blindly.
-export async function activateLicense(env, licenseKey, instanceName) {
-  const r = await call(env, 'POST', '/licenses/activate', { license_key: licenseKey, name: instanceName }, false);
-  if (r.status === 201 || r.status === 200) return { ok: true, data: r.data };
-  if (r.status === 422) return { ok: false, reason: 'KEY_LIMIT' };
-  if (r.status === 403) return { ok: false, reason: 'KEY_INACTIVE' };
-  if (r.status === 404) return { ok: false, reason: 'KEY_NOT_FOUND' };
-  console.error('dodo activate failed', r.status);
-  return { ok: false, reason: 'BILLING_UNAVAILABLE' };
-}
-
-export async function deactivateLicense(env, licenseKey, instanceId) {
-  const r = await call(env, 'POST', '/licenses/deactivate',
-    { license_key: licenseKey, license_key_instance_id: instanceId }, false);
-  return r.status === 200 || r.status === 201 || r.status === 204;
-}
-
-// Which payment or subscription a key was issued for. Marked deprecated by
-// Dodo, so it is kept to this one call site.
-export async function licenseOrigin(env, licenseKeyId) {
-  const r = await call(env, 'GET', `/license_keys/${licenseKeyId}`);
-  if (r.status !== 200 || !r.data) return null;
-  return {
-    customerId: r.data.customer_id || null,
-    paymentId: r.data.payment_id || null,
-    subscriptionId: r.data.subscription_id || null,
-  };
-}
-
 // ── Webhooks (Standard Webhooks spec, which Dodo follows) ────────────────────
 
 const TOLERANCE_SECONDS = 5 * 60;

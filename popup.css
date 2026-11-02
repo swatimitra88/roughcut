@@ -939,27 +939,24 @@ ol, ul { list-style: none; }
 #plan-failed[hidden] { display: none; }
 
 /* Restoring a purchase is rare, so it waits behind one quiet link. */
-#restore { margin-top: 12px; }
-#restore-toggle {
-  padding: 0;
-  font-size: 11px;
-  color: var(--yts-text-dim);
-  text-decoration: underline;
-  text-decoration-color: var(--yts-border-strong);
-  text-underline-offset: 3px;
+/* Which Google account a purchase belongs to. Sign-in happens on the way to
+   the payment page, so there is nothing to do here before buying. */
+#account-row {
+  margin-top: 12px;
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
 }
-#restore-toggle:hover { color: var(--yts-em-300); }
-#restore-toggle:focus-visible { outline: none; box-shadow: var(--yts-focus-ring); border-radius: 2px; }
-#restore-toggle[aria-expanded="true"] { color: var(--yts-text-muted); text-decoration: none; }
-#restore-body { margin-top: 8px; }
-#restore-body[hidden] { display: none; }
-
-#license-row { display: flex; gap: 6px; }
-#license-row .search-input { padding-left: 10px; font-family: var(--yts-mono); font-size: 11px; }
-#license-row .sel-act { flex: none; padding: 0 12px; height: 30px; }
-#license-status { margin-top: 6px; }
-#license-status.is-ok { color: var(--yts-em-300); }
-#license-status.is-bad { color: var(--yts-danger); }
+#account-who { margin: 0; min-width: 0; }
+.plan-link {
+  flex: none;
+  padding: 0; border: 0; background: none;
+  font: inherit; font-size: 11px;
+  color: var(--yts-text-muted);
+  cursor: pointer;
+  text-underline-offset: 2px;
+}
+.plan-link:hover:not(:disabled) { color: var(--yts-em-300); text-decoration: underline; }
+.plan-link:focus-visible { outline: none; box-shadow: var(--yts-focus-ring); border-radius: 2px; }
+.plan-link:disabled { cursor: progress; opacity: 0.6; }
 .about-body { font-size: 12px; color: var(--yts-text-muted); line-height: 1.6; }
 .meter { height: 3px; margin-top: 10px; border-radius: 99px; background: var(--yts-surface-sunk); overflow: hidden; }
 .meter-fill { height: 100%; background: var(--yts-em-400); border-radius: 99px; transition: width var(--yts-dur-2) var(--yts-ease); }

@@ -1,4 +1,5 @@
 import * as api from './lib/api.js';
+import * as auth from './lib/auth.js';
 
 // Chrome only injects content scripts into pages loaded after install or
 // update, so a YouTube tab that was already open showed nothing until the
@@ -38,7 +39,8 @@ async function handleMessage(msg) {
     case 'REFRESH_ACCOUNT':    return api.refreshAccount();
     case 'CHECKOUT':           return startCheckout(msg.plan);
     case 'OPEN_PORTAL':        return openPortal();
-    case 'ACTIVATE_LICENSE':   return api.activateLicense(msg.key);
+    case 'SIGN_IN':            return auth.signIn({ interactive: true });
+    case 'SIGN_OUT':           return auth.signOut();
     case 'OPEN_TAB':           return openHandoffTab(msg.url);
     case 'OPEN_PLANS':         return openPopupTab('plans');
     case 'OPEN_OPTIONS':       return openPopupTab('');
@@ -72,8 +74,16 @@ function isDodoUrl(raw) {
   }
 }
 
+// Paying needs an account, because an entitlement has to belong to somebody
+// who can take it to their next browser. The sign-in happens here rather than
+// as a screen of its own: one click still gets them to the payment page.
 async function startCheckout(plan) {
-  const res = await api.checkout(plan);
+  let res = await api.checkout(plan);
+  if (res.error === 'AUTH_REQUIRED' || res.error === 'AUTH_EXPIRED') {
+    const signedIn = await auth.signIn({ interactive: true });
+    if (signedIn.error) return { error: signedIn.error };
+    res = await api.checkout(plan);
+  }
   if (res.error === 'ALREADY_SUBSCRIBED') return openPortal();
   if (res.error) return res;
   if (!isDodoUrl(res.url)) return { error: 'BILLING_UNAVAILABLE' };
@@ -82,7 +92,12 @@ async function startCheckout(plan) {
 }
 
 async function openPortal() {
-  const res = await api.portal();
+  let res = await api.portal();
+  if (res.error === 'AUTH_REQUIRED' || res.error === 'AUTH_EXPIRED') {
+    const signedIn = await auth.signIn({ interactive: true });
+    if (signedIn.error) return { error: signedIn.error };
+    res = await api.portal();
+  }
   if (res.error) return res;
   if (!isDodoUrl(res.url)) return { error: 'BILLING_UNAVAILABLE' };
   await chrome.tabs.create({ url: res.url });

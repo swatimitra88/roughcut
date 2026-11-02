@@ -1,4 +1,5 @@
 import * as dodo from './dodo.js';
+import * as auth from './auth.js';
 import { DASHBOARD_HTML } from './dashboard.js';
 
 const MODEL = 'gemini-3.7-flash';
@@ -101,7 +102,12 @@ const ANALYSIS_SCHEMA = {
 // The feature routes are views over one analysis: whichever is asked for
 // first pays for the video once, and the others are then cache hits.
 const ANALYZE_PATHS = new Set(['/v1/analyze', '/v1/summarize', '/v1/chapters', '/v1/clips']);
-const APP_PATHS = new Set([...ANALYZE_PATHS, '/v1/synthesize', '/v1/account', '/v1/checkout', '/v1/portal', '/v1/license']);
+const APP_PATHS = new Set([...ANALYZE_PATHS, '/v1/synthesize', '/v1/account', '/v1/checkout', '/v1/portal', '/v1/auth/session']);
+
+// Paying is the only thing sign-in is required for. Everywhere else a token we
+// cannot verify is treated as no token at all, so a lapsed Google session never
+// costs anyone the free videos they can have without signing in.
+const AUTH_PATHS = new Set(['/v1/checkout', '/v1/portal']);
 const ADMIN_PATHS = new Set(['/admin', '/admin/stats', '/admin/count', '/admin/trial', '/admin/dodo-check', '/admin/dodo-lookup']);
 
 const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.round(s) % 60).padStart(2, '0')}`;
@@ -179,13 +185,16 @@ export default {
     }
 
     try {
-      const who = await identify(env, installId, clientIp);
+      const who = await identify(env, installId, clientIp, auth.bearer(request));
+      if (AUTH_PATHS.has(url.pathname) && !who.uid) {
+        return json({ error: who.authExpired ? 'AUTH_EXPIRED' : 'AUTH_REQUIRED' }, 401, origin, env);
+      }
       switch (url.pathname) {
+        case '/v1/auth/session': return await handleAuthSession(body, env, origin, who);
         case '/v1/synthesize': return await handleSynthesize(body, env, origin, who);
         case '/v1/account':    return json(await accountSummary(env, who, { full: true }), 200, origin, env);
         case '/v1/checkout':   return await handleCheckout(body, env, origin, who);
         case '/v1/portal':     return await handlePortal(env, origin, who);
-        case '/v1/license':    return await handleLicense(body, env, origin, who);
         default:               return await handleAnalyze(body, env, ctx, origin, who);
       }
     } catch (err) {
@@ -218,18 +227,43 @@ const FAIL_TTL = 6 * 60 * 60;
 
 // The raw install id can now spend credits someone paid for, so it is never
 // stored. Everything keys on a salted hash of it.
-async function identify(env, installId, clientIp) {
+async function identify(env, installId, clientIp, token) {
   const install = await digest(env, 'install', installId);
-  const link = await env.DB.prepare('SELECT customer_id FROM links WHERE install = ?').bind(install).first();
+  const session = token ? await auth.readSession(env, token) : null;
+  const uid = session ? session.uid : null;
+
+  let customer = null;
+  if (uid) {
+    // Written on every verified request, so there is an account record to
+    // answer a deletion request against, and so the address on a receipt stays
+    // current if they change it with Google.
+    const now = Date.now();
+    await env.DB.prepare(
+      `INSERT INTO accounts (uid, email, created_at, last_seen_at) VALUES (?1, ?2, ?3, ?3)
+       ON CONFLICT(uid) DO UPDATE SET email = COALESCE(?2, accounts.email), last_seen_at = ?3`
+    ).bind(uid, session.email, now).run().catch(e => console.error('account upsert failed', e && e.message));
+    const row = await env.DB.prepare('SELECT customer_id FROM links WHERE uid = ?').bind(uid).first();
+    customer = row ? row.customer_id : null;
+  }
+
   return {
     install,
-    customer: link ? link.customer_id : null,
+    uid,
+    email: session ? session.email : null,
+    // A token that was sent but did not verify: the request still proceeds as
+    // anonymous, and the reply says so, so the extension can offer to sign in
+    // again instead of silently showing someone a stranger's balance.
+    authExpired: Boolean(token && !session),
+    customer,
     ipKey: `ip:${await hashIp(clientIp, env)}`,
   };
 }
 
 const freeKey = (who) => `free:${who.install}`;
-const ownerOf = (who) => who.customer || who.install;
+
+// Prefixed so the two namespaces can never be confused, and so an account's
+// unlocks can be found and moved as a set.
+const ownerOf = (who) => (who.uid ? `u:${who.uid}` : `i:${who.install}`);
 
 // Free credits go first because they expire at the end of the month and paid
 // ones do not. A video is never split across the two.
@@ -337,6 +371,11 @@ async function accountSummary(env, who, { full = false, paid } = {}) {
     free: Math.max(0, FREE_CREDITS - (row ? row.count : 0)),
     freeLimit: FREE_CREDITS,
     resetsOn: nextMonthStart(),
+    signedIn: Boolean(who.uid),
+    email: who.email || null,
+    // The extension sent a session we could not verify. Nothing is refused
+    // over it, but it is the cue to offer signing in again.
+    authExpired: Boolean(who.authExpired),
     linked: Boolean(who.customer),
     // null means "unchanged or unknown": the extension keeps its last figure
     // rather than flashing a zero at someone who has credits.
@@ -378,7 +417,7 @@ async function chargedAccount(env, who, c) {
 // 'owned' (paid for already), 'pending' (another request from the same person
 // is paying for it right now) or null.
 async function ownership(env, who, videoId) {
-  const owners = [who.install, who.customer].filter(Boolean);
+  const owners = [ownerOf(who)];
   const { results } = await env.DB.prepare(
     `SELECT pending, created_at FROM unlocks WHERE video_id = ?1 AND owner IN (${owners.map((_, i) => `?${i + 2}`).join(',')})`
   ).bind(videoId, ...owners).all();
@@ -765,8 +804,8 @@ async function handleCheckout(body, env, origin, who) {
   const session = await dodo.createCheckout(env, { productId, nonce, customerId: who.customer });
   if (!session) return json({ error: 'BILLING_UNAVAILABLE' }, 503, origin, env);
   await env.DB.prepare(
-    'INSERT INTO checkouts (nonce, install, plan, created_at, session_id, url) VALUES (?1, ?2, ?3, ?4, ?5, ?6)'
-  ).bind(nonce, who.install, plan, now, session.sessionId, session.url).run();
+    'INSERT INTO checkouts (nonce, install, uid, plan, created_at, session_id, url) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)'
+  ).bind(nonce, who.install, who.uid, plan, now, session.sessionId, session.url).run();
   return json({ url: session.url }, 200, origin, env);
 }
 
@@ -777,75 +816,47 @@ async function handlePortal(env, origin, who) {
   return json({ url }, 200, origin, env);
 }
 
-const LICENSE_ATTEMPTS_PER_DAY = 10;
+// Completes Google sign-in. The extension did the browser half and has an
+// authorization code; the exchange and every check that decides whose account
+// this is happen here, because the extension cannot be trusted with either.
+async function handleAuthSession(body, env, origin, who) {
+  const r = await auth.completeSignIn(env, {
+    code: typeof body.code === 'string' ? body.code : '',
+    codeVerifier: typeof body.codeVerifier === 'string' ? body.codeVerifier : '',
+    redirectUri: typeof body.redirectUri === 'string' ? body.redirectUri : '',
+  });
+  if (r.error) return json({ error: r.error }, r.error === 'SIGNIN_UNAVAILABLE' ? 503 : 400, origin, env);
 
-// A license key is how a purchase follows someone to a new browser. Dodo
-// emails it at checkout; activating it here ties this install to the buyer.
-async function handleLicense(body, env, origin, who) {
-  const key = typeof body.key === 'string' ? body.key.trim() : '';
-  if (key.length < 8 || key.length > 100) return json({ error: 'KEY_NOT_FOUND' }, 400, origin, env);
+  const now = Date.now();
+  await env.DB.prepare(
+    `INSERT INTO accounts (uid, email, created_at, last_seen_at) VALUES (?1, ?2, ?3, ?3)
+     ON CONFLICT(uid) DO UPDATE SET email = COALESCE(?2, accounts.email), last_seen_at = ?3`
+  ).bind(r.uid, r.email, now).run();
 
-  const keyHash = await digest(env, 'license', key);
-  const account = async (customerId) =>
-    json(await accountSummary(env, { ...who, customer: customerId }, { full: true }), 200, origin, env);
+  // Videos unlocked before signing in were paid for by this browser, so they
+  // move to the account once and then travel with it. Copied rather than read
+  // through, because reading the install's unlocks forever would show every
+  // later user of a shared browser what the first one had unlocked.
+  const signed = { ...who, uid: r.uid };
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO unlocks (owner, video_id, credits, created_at, pending)
+     SELECT ?1, video_id, credits, created_at, pending FROM unlocks WHERE owner = ?2 AND pending = 0`
+  ).bind(ownerOf(signed), ownerOf(who)).run().catch(e => console.error('unlock carry-over failed', e && e.message));
 
-  // Pasting the same key again on the same browser is a no-op, not another
-  // of the key's three activations.
-  const current = await env.DB.prepare('SELECT customer_id FROM links WHERE install = ?1 AND key_hash = ?2')
-    .bind(who.install, keyHash).first();
-  if (current) return account(current.customer_id);
-
-  if (await reserve(env, `license:${who.install}:${dayKey()}`, LICENSE_ATTEMPTS_PER_DAY, 1) === null) {
-    return json({ error: 'RATE_LIMITED' }, 429, origin, env, { 'Retry-After': '3600' });
-  }
-
-  const name = `roughcut-${who.install.slice(0, 12)}`;
-  let r = await dodo.activateLicense(env, key, name);
-  // All activations used: move the key here from the browser that activated
-  // it longest ago, rather than locking the buyer out of what they paid for.
-  if (!r.ok && r.reason === 'KEY_LIMIT') {
-    const oldest = await env.DB.prepare(
-      'SELECT install, instance_id FROM links WHERE key_hash = ? AND instance_id IS NOT NULL ORDER BY created_at ASC LIMIT 1'
-    ).bind(keyHash).first();
-    if (oldest && await dodo.deactivateLicense(env, key, oldest.instance_id)) {
-      await env.DB.prepare('DELETE FROM links WHERE install = ?').bind(oldest.install).run();
-      r = await dodo.activateLicense(env, key, name);
-    }
-  }
-  if (!r.ok) return json({ error: r.reason }, r.reason === 'BILLING_UNAVAILABLE' ? 503 : 400, origin, env);
-
-  const d = r.data || {};
-  const reject = async (code, status) => {
-    if (d.id) await dodo.deactivateLicense(env, key, d.id).catch(() => {});
-    return json({ error: code }, status, origin, env);
-  };
-
-  // Activation is a public endpoint that accepts any Dodo merchant's keys, so
-  // a key only counts if Dodo says it belongs to us and to one of our plans.
-  const plan = d.product && dodo.planForProduct(env, d.product.product_id);
-  const customerId = d.customer && d.customer.customer_id;
-  if (d.business_id !== env.DODO_BUSINESS_ID || !plan || !customerId) return reject('KEY_NOT_FOUND', 400);
-
-  // And only if it was issued for a purchase made through our own checkout.
-  // A key bought through a plain Dodo payment link can be filed under anyone
-  // whose email the buyer typed, and must not open that person's credits.
-  const origin_ = d.license_key_id ? await dodo.licenseOrigin(env, d.license_key_id) : null;
-  if (!origin_) return reject('BILLING_UNAVAILABLE', 503);
-  const trusted = await env.DB.prepare(
-    `SELECT customer_id FROM purchases
-     WHERE (?1 IS NOT NULL AND payment_id = ?1) OR (?2 IS NOT NULL AND subscription_id = ?2) LIMIT 1`
-  ).bind(origin_.paymentId, origin_.subscriptionId).first();
-  if (!trusted || trusted.customer_id !== customerId) return reject('KEY_NOT_FOUND', 400);
-
-  await link(env, who.install, customerId, 'license', d.id || null, keyHash);
-  return account(customerId);
+  const token = await auth.mintSession(env, r.uid, r.email);
+  const link_ = await env.DB.prepare('SELECT customer_id FROM links WHERE uid = ?').bind(r.uid).first();
+  const full = { ...signed, email: r.email, customer: link_ ? link_.customer_id : null, authExpired: false };
+  return json({ token, email: r.email, account: await accountSummary(env, full, { full: true }) }, 200, origin, env);
 }
 
-async function link(env, install, customerId, source, instanceId, keyHash) {
+// customer_id is UNIQUE, so a second account cannot be pointed at a customer
+// that already belongs to someone: that would be two people spending one
+// balance, which Dodo gives no way to separate again.
+async function link(env, uid, customerId, source) {
   await env.DB.prepare(
-    `INSERT INTO links (install, customer_id, source, instance_id, key_hash, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-     ON CONFLICT(install) DO UPDATE SET customer_id = ?2, source = ?3, instance_id = ?4, key_hash = ?5, created_at = ?6`
-  ).bind(install, customerId, source, instanceId, keyHash, Date.now()).run();
+    `INSERT INTO links (uid, customer_id, source, created_at) VALUES (?1, ?2, ?3, ?4)
+     ON CONFLICT(uid) DO UPDATE SET customer_id = ?2, source = ?3, created_at = ?4`
+  ).bind(uid, customerId, source, Date.now()).run();
 }
 
 // Dodo retries anything that is not a 2xx, and may deliver an event more than
@@ -894,16 +905,20 @@ async function handleWebhook(request, env) {
 async function linkFromPayment(env, d, customerId) {
   const nonce = d.metadata && d.metadata.rc;
   if (typeof nonce !== 'string' || !/^[a-f0-9]{32}$/.test(nonce)) return;
-  const row = await env.DB.prepare('SELECT install, session_id FROM checkouts WHERE nonce = ?').bind(nonce).first();
+  const row = await env.DB.prepare('SELECT install, uid, session_id FROM checkouts WHERE nonce = ?').bind(nonce).first();
   if (!row) return;
   if (!row.session_id || row.session_id !== d.checkout_session_id) {
     console.error('checkout session mismatch', row.session_id ? 'differs' : 'none stored', d.checkout_session_id ? 'present' : 'absent');
     return;
   }
-  await link(env, row.install, customerId, 'checkout', null, null);
+  // Checkout requires sign-in, so this is always set. Without it there is
+  // nobody to give the credits to, and guessing would give them to the wrong
+  // person.
+  if (!row.uid) { console.error('checkout has no account', nonce.slice(0, 8)); return; }
+  await link(env, row.uid, customerId, 'checkout');
   await env.DB.prepare(
-    'INSERT OR IGNORE INTO purchases (payment_id, subscription_id, customer_id, install, created_at) VALUES (?1, ?2, ?3, ?4, ?5)'
-  ).bind(d.payment_id, d.subscription_id || null, customerId, row.install, Date.now()).run();
+    'INSERT OR IGNORE INTO purchases (payment_id, subscription_id, customer_id, uid, created_at) VALUES (?1, ?2, ?3, ?4, ?5)'
+  ).bind(d.payment_id, d.subscription_id || null, customerId, row.uid, Date.now()).run();
   // Single use: later renewals of this subscription carry the same metadata
   // and must not re-link anything. An earlier failed attempt from this
   // browser no longer matters once one has gone through.
@@ -928,7 +943,11 @@ async function maintenance(env) {
     else await env.DB.prepare('UPDATE pending_refunds SET attempts = attempts + 1 WHERE key = ?').bind(r.key).run();
   }
   const now = Date.now();
-  await env.DB.prepare('DELETE FROM checkouts WHERE created_at < ?').bind(now - 2 * 86400000).run();
+  // One small row per checkout, and the successful ones are deleted as they
+  // link, so holding the rest for a month costs nothing and outlasts any
+  // plausible webhook retry window. At two days a late delivery found no row
+  // and the buyer got nothing.
+  await env.DB.prepare('DELETE FROM checkouts WHERE created_at < ?').bind(now - 30 * 86400000).run();
   await env.DB.prepare('DELETE FROM unlocks WHERE pending = 1 AND created_at < ?').bind(now - 86400000).run();
   await env.DB.prepare('DELETE FROM analyses WHERE created_at < ?').bind(now - 86400000).run();
 }
@@ -1187,7 +1206,9 @@ async function dodoCheck(env) {
       licenseKeys: d.license_key_enabled, activations: d.license_key_activations_limit,
     };
     if (!ce) problems.push(`${plan}: grants no video credits`);
-    if (!d.license_key_enabled) problems.push(`${plan}: license keys off — buyers cannot restore on another browser`);
+    // Sign-in replaced them. Left on, Dodo keeps emailing buyers a key that
+    // nothing accepts, and re-enabling it later would otherwise go unnoticed.
+    if (d.license_key_enabled) problems.push(`${plan}: license keys on — turn them off, sign-in replaced them`);
     if (d.is_recurring && !(d.price.payment_frequency_interval === 'Month' && d.price.payment_frequency_count === 1)) {
       problems.push(`${plan}: bills every ${d.price.payment_frequency_count} ${d.price.payment_frequency_interval}, expected every 1 Month`);
     }

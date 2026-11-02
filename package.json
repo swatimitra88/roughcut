@@ -4,7 +4,8 @@
   "description": "YouTube AI Summarizer Chrome Extension",
   "scripts": {
     "build": "node build.js",
-    "watch": "node build.js --watch"
+    "watch": "node build.js --watch",
+    "package": "node package.js"
   },
   "dependencies": {
     "@google/generative-ai": "^0.21.0"

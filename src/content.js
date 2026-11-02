@@ -200,11 +200,11 @@ async function buildSidebar() {
           </div>
           <div id="yt-sum-plans" class="yt-sum-plans"></div>
           <p id="yt-sum-pack" class="yt-sum-pack" hidden></p>
+          <p id="yt-sum-signin-note" class="yt-sum-plans-note" hidden>You'll sign in with Google, so your plan works on any computer</p>
           <p id="yt-sum-plans-error" class="yt-sum-plans-error" hidden></p>
           <p class="yt-sum-plans-note" title="A video over 15 minutes counts as 2. Plans renew monthly; cancel any time.">Videos over 15 min count as 2 · Cancel anytime</p>
           <div class="yt-sum-plans-foot">
             <button id="yt-sum-plans-back" class="yt-sum-ghost" type="button">Not now</button>
-            <button id="yt-sum-have-key" class="yt-sum-ghost yt-sum-have-key" type="button" title="Bought on another browser? Use the key from your receipt email.">Restore purchase</button>
           </div>
         </div>
       </section>
@@ -391,9 +391,6 @@ function attachEvents(sidebar) {
     checkPayment();
   });
   sidebar.querySelector('#yt-sum-nudge-go').addEventListener('click', () => showPlans());
-  sidebar.querySelector('#yt-sum-have-key').addEventListener('click', () => {
-    chrome.runtime.sendMessage({ type: 'OPEN_PLANS' });
-  });
 }
 
 async function restoreFromLibrary() {
@@ -537,7 +534,7 @@ async function refreshAccount() {
 // What the open paywall was raised for, so a fresh account can be judged
 // against it rather than against whatever video is playing now.
 let paywall = { kind: null, needed: 1, key: '' };
-const accountKey = (a) => JSON.stringify([a?.free, a?.linked, a?.paid, a?.status]);
+const accountKey = (a) => JSON.stringify([a?.free, a?.linked, a?.paid, a?.status, a?.signedIn]);
 
 function applyAccount(acct) {
   paintCost();
@@ -805,6 +802,8 @@ function renderPlans(acct) {
   const err = document.getElementById('yt-sum-plans-error');
   if (!wrap) return;
   const packWrap = document.getElementById('yt-sum-pack');
+  const signinNote = document.getElementById('yt-sum-signin-note');
+  if (signinNote) signinNote.hidden = Boolean(acct.signedIn);
   wrap.textContent = '';
   if (packWrap) { packWrap.textContent = ''; packWrap.hidden = true; }
   if (err) err.hidden = true;
