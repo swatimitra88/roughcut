@@ -4,6 +4,10 @@ import { PLANS, creditsFor } from './lib/api.js';
 
 const SIDEBAR_ID = 'yt-summarizer-sidebar';
 
+// This copy's panel. Kept because a panel YouTube has detached is still alive
+// and re-mountable, but can no longer be found by id.
+let panelEl = null;
+
 function getVideoId() {
   return new URLSearchParams(location.search).get('v');
 }
@@ -23,7 +27,7 @@ function getVideoMeta() {
   const videoId = getVideoId();
   const title =
     document.querySelector('h1.ytd-watch-metadata yt-formatted-string')?.textContent?.trim() ||
-    document.title.replace(/ - YouTube$/, '').trim();
+    document.title.replace(/ - YouTube$/, '').replace(/^\(\d+\)\s*/, '').trim();
   const channel =
     document.querySelector('#owner #channel-name a')?.textContent?.trim() ||
     document.querySelector('ytd-channel-name a')?.textContent?.trim() ||
@@ -49,6 +53,7 @@ function ensureSidebar() {
 async function buildSidebar() {
   const sidebar = document.createElement('div');
   sidebar.id = SIDEBAR_ID;
+  panelEl = sidebar;
   sidebar.innerHTML = `
     <header id="yt-sum-header">
       <div id="yt-sum-brand">
@@ -312,7 +317,9 @@ function remountIfDetached() {
     layoutWatcher.disconnect();
     return;
   }
-  const sidebar = document.getElementById(SIDEBAR_ID);
+  // getElementById cannot find a panel YouTube has already removed from the
+  // document, which is exactly the case this function is for.
+  const sidebar = document.getElementById(SIDEBAR_ID) || panelEl;
   if (!sidebar) return;
   watchLayout();
   const column = findColumn();
@@ -346,7 +353,11 @@ function injectReopenButton(sidebar) {
     </svg>`;
   btn.classList.add('yt-sum-reopen-hidden');
   btn.addEventListener('click', () => {
-    sidebar.classList.remove('yt-sum-hidden');
+    // Looked up rather than captured: the panel this button was created
+    // alongside may since have been replaced by a rebuilt one.
+    const panel = document.getElementById(SIDEBAR_ID) || panelEl;
+    if (!panel) return;
+    panel.classList.remove('yt-sum-hidden');
     btn.classList.add('yt-sum-reopen-hidden');
   });
   document.body.appendChild(btn);
@@ -398,14 +409,18 @@ async function restoreFromLibrary() {
   if (!videoId) return;
   try {
     const saved = await getFromLibrary(videoId);
-    // A quick navigation would otherwise paint this video's result over the next.
-    if (!saved || getVideoId() !== videoId) return;
+    // A quick navigation would otherwise paint this video's result over the
+    // next. An analysis already running wins too: it repaints everything from
+    // its own reply, and restoring under it only replaces the spinner with a
+    // stale result while the buttons stay disabled.
+    if (!saved || getVideoId() !== videoId || analyzing.has(videoId)) return;
     if (saved.summary) {
       lastSummary = saved.summary;
       showResult(saved.summary);
     }
     lastChapters = saved.chapters || [];
     lastClips = saved.clips || [];
+    lastVideoId = videoId;
     if (lastChapters.length) { renderChapters(lastChapters); }
     if (lastClips.length) { renderClips(lastClips); }
     if (!saved.summary && (saved.chapters?.length || saved.clips?.length)) {
@@ -594,6 +609,10 @@ function stopConfirming() {
 // Past the deadline "Check again" stays, and the plans come back under it: a
 // checkout that was closed unpaid must not leave the user with no way on.
 async function checkPayment() {
+  // The paywall is gone: whatever this was watching for is no longer on
+  // screen, and the account is re-read on the next open anyway.
+  const wall = document.getElementById('yt-sum-upgrade');
+  if (!wall || wall.hidden) return stopConfirming();
   if (!chrome.runtime?.id || Date.now() > confirmUntil) {
     clearInterval(confirmTimer);
     confirmTimer = null;
@@ -656,6 +675,7 @@ async function runAnalysis(focus = 'summary') {
     lastSummary = res.summary;
     lastChapters = res.chapters || [];
     lastClips = res.clips || [];
+    lastVideoId = meta.videoId;
     showResult(res.summary);
     renderChapters(lastChapters);
     renderClips(lastClips);
@@ -689,9 +709,10 @@ async function paintLoadingNote() {
 }
 
 async function paintResultNudge() {
+  const videoId = getVideoId();
   let a = null;
   try { a = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' }); } catch { return; }
-  if (!a || spendable(a) !== 0) return;
+  if (!a || spendable(a) !== 0 || getVideoId() !== videoId || !chrome.runtime?.id) return;
   const back = futureDate(a.resetsOn);
   setText('yt-sum-nudge-text', a.linked
     ? 'No videos left'
@@ -913,7 +934,10 @@ function setText(id, text) {
 
 let viewState = 'idle';
 function showState(state) {
-  if (state !== 'upgrade') viewState = state === 'loading' ? 'idle' : state;
+  // Loading is passed through rather than remembered: collapsing it to idle
+  // meant that declining the paywall after a second analysis discarded the
+  // result on screen, which the person had already been charged for.
+  if (state !== 'upgrade' && state !== 'loading') viewState = state;
   ['idle', 'loading', 'result', 'error', 'upgrade'].forEach(s => {
     const el = document.getElementById(`yt-sum-${s}`);
     if (el) el.hidden = s !== state;
@@ -951,6 +975,10 @@ function showResult(summary) {
 let lastSummary = null;
 let lastChapters = [];
 let lastClips = [];
+// Which video the three above belong to. After a navigation they briefly
+// describe the previous video, and without this the footer would copy, export
+// and hand off that content under the new video's title and link.
+let lastVideoId = null;
 let activeTab = 'summary';
 
 // The footer acts on whichever tab is open. It used to export the summary
@@ -958,6 +986,7 @@ let activeTab = 'summary';
 // quietly handed over something else entirely.
 function currentView() {
   const meta = getVideoMeta();
+  if (!meta.videoId || meta.videoId !== lastVideoId) return null;
   if (activeTab === 'chapters') {
     if (!lastChapters.length) return null;
     return { label: 'chapters', meta, body: formatChaptersText(lastChapters, null),
@@ -1046,6 +1075,7 @@ function openInAI(ai) {
   // parameter — it ignores ?q= and opens an empty box — so the text goes to the
   // clipboard and the button says so, rather than losing it silently.
   if (ai === 'gemini') {
+    // Gemini has no prompt parameter at all, so it is always the clipboard.
     // Chrome checks focus when the write is performed, not when it is asked
     // for, so the tab has to wait: opening it first moved focus away and the
     // write failed. The tab is opened from the service worker rather than
@@ -1055,14 +1085,25 @@ function openInAI(ai) {
         flashOpenBtn('gemini', 'Copied — paste it');
         // Long enough to read before Gemini takes the screen; without it the
         // only explanation of where the text went is never seen.
-        setTimeout(() => openTab('https://gemini.google.com/app'), 900);
+        setTimeout(() => openTab(BARE_URLS.gemini), 900);
       },
       () => flashOpenBtn('gemini', "Couldn't copy"),
     );
     return;
   }
 
+  // Devanagari costs nine characters per letter once encoded, so a Hindi
+  // summary reaches this limit where an English one does not. Past it the
+  // request is dropped somewhere in the browser with nothing said, so it
+  // falls back to the clipboard, which has no such ceiling.
   const q = encodeURIComponent(message);
+  if (q.length > 7000) {
+    navigator.clipboard.writeText(message).then(
+      () => { flashOpenBtn(ai, 'Copied — paste it'); setTimeout(() => openTab(BARE_URLS[ai]), 900); },
+      () => flashOpenBtn(ai, "Couldn't copy"),
+    );
+    return;
+  }
   const urls = {
     claude: `https://claude.ai/new?q=${q}`,
     chatgpt: `https://chatgpt.com/?q=${q}`,
@@ -1075,6 +1116,12 @@ function openTab(url) {
     window.open(url, '_blank', 'noopener');
   });
 }
+
+const BARE_URLS = {
+  claude: 'https://claude.ai/new',
+  gemini: 'https://gemini.google.com/app',
+  chatgpt: 'https://chatgpt.com/',
+};
 
 function flashOpenBtn(ai, text) {
   flashEl(document.querySelector(`.yt-sum-open-btn[data-ai="${ai}"]`), text, 2400);
@@ -1362,6 +1409,9 @@ function onNavigate() {
   lastSummary = null;
   lastChapters = [];
   lastClips = [];
+  lastVideoId = null;
+  // A checkout being watched for belongs to the paywall that was just left.
+  stopConfirming();
   const f = document.getElementById('yt-sum-footer');
   if (f) f.hidden = true;
   hideNudge();
@@ -1393,6 +1443,8 @@ function alreadyRunning() {
 
 if (!alreadyRunning()) {
   window.__roughcutAlive = () => Boolean(chrome.runtime?.id);
+  // A previous copy's panel is removed here, so no reference to it survives.
+  panelEl = null;
   for (const id of [SIDEBAR_ID, 'yt-sum-reopen']) document.getElementById(id)?.remove();
   document.addEventListener('yt-navigate-finish', onNavigate);
   document.addEventListener('visibilitychange', () => {

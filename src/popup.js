@@ -6,7 +6,7 @@
 import { listLibrary, deleteFromLibrary, relativeTime, updateLibraryEntry } from './lib/library.js';
 import {
   listQueue, isQueued, removeFromQueue,
-  listCollections, createCollection, assignToCollection,
+  listCollections, createCollection, assignToCollection, deleteCollection,
 } from './lib/collections.js';
 import { PLANS, FREE_CREDITS } from './lib/api.js';
 import * as vault from './lib/vault.js';
@@ -91,6 +91,13 @@ const takeawaysOf = (e) => Array.isArray(e?.summary?.takeaways) ? e.summary.take
 // ── Views ────────────────────────────────────────────────────────────────────
 function setView(name) {
   $('app').dataset.view = name;
+  // Per-view transients do not survive leaving the view: a stale "no videos
+  // left" sitting there after a successful top-up says the opposite of what
+  // just happened.
+  if (name === 'plans') $('plan-error').textContent = '';
+  // Everything behind an open overlay leaves the tab order with it; without
+  // this, tabbing walks into the library's hidden delete buttons.
+  $('view-library').inert = name !== 'library';
   // A closed overlay parks at translateX(100%). Focus moving into one can still
   // scroll this container even though it is overflow:hidden, which drags the
   // visible view out of frame — so the offset is reset on every transition.
@@ -145,7 +152,10 @@ function render() {
   $('pending-count').textContent = pending ? String(pending) : '';
   $('library-head').hidden = items.length === 0;
   $('state-bar').hidden = items.length === 0;
-  $('search-row').hidden = items.length <= 6;
+  // Hidden only when there is nothing to search: hiding it while a query is
+  // still filtering leaves no way to clear the query, and the library looks
+  // broken rather than filtered.
+  $('search-row').hidden = items.length <= 6 && !$('search').value.trim();
   $('library-empty').hidden = items.length !== 0;
   $('library-none').hidden = !(items.length > 0 && shown.length === 0);
 
@@ -214,6 +224,16 @@ function buildRow(entry, summarized) {
     if (url) chrome.tabs.create({ url });
   };
   li.addEventListener('click', (ev) => { if (!ev.target.closest('.row-del, .row-check')) open(); });
+  // Keyboard users could reach the checkbox and the delete button but never
+  // the summary itself, which is the one thing the row is for.
+  li.tabIndex = 0;
+  li.setAttribute('role', 'button');
+  li.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    if (ev.target !== li) return;
+    ev.preventDefault();
+    open();
+  });
   return li;
 }
 
@@ -251,12 +271,50 @@ function renderCollectionBar() {
 
   bar.appendChild(chip('All', !activeCollection, () => { activeCollection = null; render(); }));
   for (const c of collections) {
-    bar.appendChild(chip(c.name, activeCollection === c.id, () => {
-      activeCollection = activeCollection === c.id ? null : c.id;
+    const active = activeCollection === c.id;
+    const node = chip(c.name, active, () => {
+      activeCollection = active ? null : c.id;
       render();
-    }));
+    });
+    // Only the open collection offers this, so the bar stays quiet and a
+    // delete takes a deliberate selection first.
+    if (active) node.appendChild(collectionDelete(c));
+    bar.appendChild(node);
   }
   bar.appendChild(chip('+ New', false, (ev) => inlineNew(ev.currentTarget), 'is-add'));
+}
+
+// Deleting a collection only unfiles its videos — nothing in the library is
+// lost — but it is still irreversible, so it takes two presses like a row
+// delete does. Without any delete at all, a collection made by a typo was
+// permanent and the chips stacked up until they pushed the library off screen.
+function collectionDelete(c) {
+  const x = el('button', 'coll-chip-del', '×');
+  x.type = 'button';
+  x.title = `Delete "${c.name}" — the videos stay in your library`;
+  x.setAttribute('aria-label', `Delete collection ${c.name}`);
+  let armed = false;
+  let timer = null;
+  x.addEventListener('click', async (ev) => {
+    ev.stopPropagation();
+    if (!armed) {
+      armed = true;
+      x.textContent = 'Delete?';
+      x.classList.add('is-confirming');
+      timer = setTimeout(() => {
+        armed = false;
+        x.textContent = '×';
+        x.classList.remove('is-confirming');
+      }, 3000);
+      return;
+    }
+    clearTimeout(timer);
+    await deleteCollection(c.id);
+    activeCollection = null;
+    collections = await listCollections();
+    await reload();
+  });
+  return x;
 }
 
 // A native prompt() renders outside the popup window and can dismiss it, so
@@ -277,10 +335,14 @@ function inlineNew(hostChip, after) {
     if (after) after();
   };
   input.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter') { ev.preventDefault(); finish(true); }
-    if (ev.key === 'Escape') { ev.preventDefault(); finish(false); }
+    // Stopped here, or Escape also reaches the view handler and cancelling a
+    // mistyped name closes the summary being read behind it.
+    if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); finish(true); }
+    if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(false); }
   });
-  input.addEventListener('blur', () => finish(true));
+  // Clicking away cancels. Committing on blur saved half-typed and accidental
+  // names, and swallowed the click that caused it.
+  input.addEventListener('blur', () => finish(false));
 }
 
 function renderDetailCollections() {
@@ -328,7 +390,10 @@ function renderSelectBar() {
 
   const comb = $('act-combine');
   comb.disabled = done < 2 || done > MAX_COMBINE || combineRunning;
-  comb.textContent = done >= 2 ? `Combine ${done}` : 'Combine';
+  // The result is kept by the service worker, so saying so is honest as well
+  // as reassuring: a half-minute of a disabled button with no label change
+  // reads as a hang.
+  comb.textContent = combineRunning ? 'Combining…' : (done >= 2 ? `Combine ${done}` : 'Combine');
 
   $('select-note').textContent =
     batchNote ? batchNote
@@ -360,12 +425,10 @@ async function summarizeSelected() {
       // would count a video the user took back.
       if (!selected.has(e.videoId) || !await isQueued(e.videoId)) { gone++; continue; }
       try {
-        const res = await chrome.runtime.sendMessage({ type: 'SUMMARIZE_WITH_URL', videoId: e.videoId });
+        // The service worker writes the library itself, so a summary that was
+        // paid for survives this popup being closed mid-request.
+        const res = await chrome.runtime.sendMessage({ type: 'SUMMARIZE_WITH_URL', videoId: e.videoId, entry: e });
         if (res?.summary) {
-          await updateLibraryEntry(e, {
-            summary: res.summary, chapters: res.chapters || [], clips: res.clips || [], model: res.model,
-          });
-          await removeFromQueue(e.videoId);
           done++;
         } else if (PAYWALL.has(res?.error)) {
           // The shared-network cap blocks every free video alike, and a refused
@@ -498,7 +561,13 @@ function openDetail(entry) {
   });
   $('detail-count').textContent = String(takeawaysOf(entry).length);
   $('detail-full').textContent = entry.summary?.fullSummary || '';
-  $('detail-no-summary').hidden = Boolean(entry.summary);
+  // The headings go with the content they label, the way chapters and clips
+  // already do; otherwise two empty sections argue with the empty state below
+  // them and it reads as a rendering failure.
+  const hasSummary = Boolean(entry.summary);
+  $('detail-takeaways-block').hidden = !hasSummary;
+  $('detail-full-block').hidden = !hasSummary;
+  $('detail-no-summary').hidden = hasSummary;
 
   renderDetailChapters(entry);
   renderDetailClips(entry);
@@ -654,9 +723,11 @@ const ERRORS = {
   RATE_LIMITED: 'Too many tries. Try later.',
   BILLING_UNAVAILABLE: 'Checkout is down. Try again shortly.',
   NETWORK: 'No connection. Check your internet.',
-  KEY_NOT_FOUND: "That key didn't work",
-  KEY_INACTIVE: 'That plan has ended',
-  KEY_LIMIT: 'Key used on 3 browsers',
+  SIGNIN_CANCELLED: 'Sign-in was cancelled.',
+  SIGNIN_FAILED: "Sign-in didn't complete. Try again.",
+  SIGNIN_UNAVAILABLE: 'Sign-in is unavailable right now.',
+  AUTH_REQUIRED: 'Sign in to buy.',
+  AUTH_EXPIRED: 'Signed out. Sign in again to buy.',
   NEED_TWO_VIDEOS: 'Select two summarized videos.',
   TOO_MANY_VIDEOS: `Max ${MAX_COMBINE} videos.`,
   UPSTREAM_FAILED: 'No response. Try again.',
@@ -791,6 +862,9 @@ function paintCreditNudge(a, total) {
   $('app').classList.toggle('has-credit-nudge', Boolean(title));
   $('credit-nudge-title').textContent = title;
   $('credit-nudge-body').textContent = body;
+  // Matches whatever the plans screen calls it, so one screen never offers the
+  // same destination under two names.
+  $('credit-nudge-go').textContent = a.linked ? 'Top up' : 'Get more';
   // One nudge at a time; the balance one is the more urgent.
   if (title) $('vault-nudge').hidden = true;
 }

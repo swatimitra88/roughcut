@@ -1086,6 +1086,24 @@ ol, ul { list-style: none; }
 }
 .coll-chip:hover { border-color: var(--yts-border-strong); color: var(--yts-text); }
 .coll-chip.is-active { background: var(--yts-em-tint); border-color: var(--yts-em-edge); color: var(--yts-em-200); }
+/* Shown only on the open collection, and only after a first press, so the
+   bar reads as filters rather than as a row of delete buttons. */
+.coll-chip-del {
+  margin-left: 6px;
+  padding: 0 2px;
+  border: 0; background: none;
+  font: inherit; font-size: 12px; line-height: 1;
+  color: var(--yts-text-dim);
+  cursor: pointer;
+}
+.coll-chip-del:hover { color: var(--yts-text); }
+.coll-chip-del.is-confirming {
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  color: var(--yts-danger);
+}
+.coll-chip-del:focus-visible { outline: none; box-shadow: var(--yts-focus-ring); border-radius: 2px; }
+
 .coll-chip.is-add { border-style: dashed; color: var(--yts-text-faint); }
 .coll-chip.is-add:hover { color: var(--yts-em-300); border-color: var(--yts-em-edge); }
 
@@ -1168,6 +1186,15 @@ ol, ul { list-style: none; }
 #app.has-credit-nudge[data-view="library"] #footer-get { background: transparent; border-color: var(--yts-border); color: var(--yts-text-muted); }
 #app.is-paid #footer-get:hover,
 #app.has-credit-nudge[data-view="library"] #footer-get:hover { color: var(--yts-text); border-color: var(--yts-border-strong); }
+.about-links {
+  margin-top: 8px;
+  display: flex; gap: 14px;
+  font-size: 11px;
+}
+.about-links a { color: var(--yts-text-dim); text-decoration: none; }
+.about-links a:hover { color: var(--yts-em-300); text-decoration: underline; }
+.about-links a:focus-visible { outline: none; box-shadow: var(--yts-focus-ring); border-radius: 2px; }
+
 .linkish {
   font-size: 11px;
   color: var(--yts-text-dim);

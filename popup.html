@@ -131,11 +131,11 @@
 
         <div id="detail-body">
           <div class="d-panel" data-dpanel="summary">
-            <div class="block">
+            <div class="block" id="detail-takeaways-block">
               <p class="label"><span class="tick" aria-hidden="true"></span>Key takeaways<span class="label-rule" aria-hidden="true"></span><span class="count mono" id="detail-count"></span></p>
               <ol id="detail-takeaways" class="rail-list"></ol>
             </div>
-            <div class="block">
+            <div class="block" id="detail-full-block">
               <p class="label"><span class="tick" aria-hidden="true"></span>Summary<span class="label-rule" aria-hidden="true"></span></p>
               <p id="detail-full"></p>
             </div>
@@ -256,6 +256,13 @@
         <div class="group">
           <p class="label"><span class="tick" aria-hidden="true"></span>About<span class="label-rule" aria-hidden="true"></span></p>
           <p class="about-body" title="Payments are handled by Dodo Payments.">Summaries, chapters and clips for YouTube. Three free every month.</p>
+          <!-- Required reading for anyone who signs in, so it has to be
+               reachable from inside the product, not only from the listing. -->
+          <p class="about-links">
+            <a href="https://rough-cut.in/privacy" target="_blank" rel="noopener">Privacy</a>
+            <a href="https://rough-cut.in/terms" target="_blank" rel="noopener">Terms</a>
+            <a href="https://rough-cut.in/refunds" target="_blank" rel="noopener">Refunds</a>
+          </p>
         </div>
 
       </section>

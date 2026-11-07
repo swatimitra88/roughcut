@@ -1,5 +1,7 @@
 import * as api from './lib/api.js';
 import * as auth from './lib/auth.js';
+import { updateLibraryEntry } from './lib/library.js';
+import { removeFromQueue } from './lib/collections.js';
 
 // Chrome only injects content scripts into pages loaded after install or
 // update, so a YouTube tab that was already open showed nothing until the
@@ -33,7 +35,7 @@ async function handleMessage(msg) {
     case 'ANALYZE':            return api.analyze(msg.videoId, { durationSec: msg.durationSec, hotspots: msg.hotspots });
     // The popup's batch action. No player is open, so the server measures the
     // length itself and settles the credit afterwards.
-    case 'SUMMARIZE_WITH_URL': return api.analyze(msg.videoId);
+    case 'SUMMARIZE_WITH_URL': return summarizeQueued(msg.videoId, msg.entry);
     case 'SYNTHESIZE':         return synthesize(msg.entries);
     case 'GET_ACCOUNT':        return api.getAccount();
     case 'REFRESH_ACCOUNT':    return api.refreshAccount();
@@ -46,6 +48,23 @@ async function handleMessage(msg) {
     case 'OPEN_OPTIONS':       return openPopupTab('');
     default:                   throw new Error('UNKNOWN_MESSAGE_TYPE');
   }
+}
+
+// The popup often closes while a batch is running, and the reply then lands in
+// a context that no longer exists. The credit is spent either way, so the
+// result is written here, where nothing can go away mid-request.
+async function summarizeQueued(videoId, entry) {
+  const res = await api.analyze(videoId);
+  if (res?.error || !res?.summary) return res;
+  try {
+    await updateLibraryEntry(entry && entry.videoId ? entry : { videoId }, {
+      summary: res.summary, chapters: res.chapters || [], clips: res.clips || [], model: res.model,
+    });
+    await removeFromQueue(videoId);
+  } catch (err) {
+    console.error('library write failed', videoId, err && err.message);
+  }
+  return res;
 }
 
 // A combine takes long enough that the popup asking for it often closes first,
