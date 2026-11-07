@@ -71,21 +71,41 @@ Deploying after approval instead of before leaves a window where live users get
 The redirect URI contains the extension ID from step 1, which is why this
 cannot be done first.
 
-1. In the [Google Cloud console](https://console.cloud.google.com/apis/credentials),
-   create credentials → **OAuth client ID** → application type
-   **Web application**.
+1. **Consent screen first.** Open
+   [Google Auth Platform](https://console.cloud.google.com/auth/overview) and
+   run the onboarding wizard: app name, user support email, audience
+   **External**, contact email, agree, Create. Until this exists the console
+   *replaces* the create-client form with a "Configure consent screen" prompt,
+   so doing it the other way round dead-ends at the step everything else
+   depends on. There is no API to enable — the old "turn on the Google+ API"
+   advice has been dead since 2019.
+2. On [Data Access](https://console.cloud.google.com/auth/scopes), add only
+   `openid` and `.../auth/userinfo.email`. Nothing else, and this matters more
+   than it looks — see step 5.
+3. On [Clients](https://console.cloud.google.com/auth/clients) → **Create
+   client** → application type **Web application**.
    - Not "Chrome Extension". That type exists only for a different API and has
      no redirect URI field at all, so it cannot work with this flow.
-2. Under **Authorized redirect URIs**, add exactly:
+   - Leave **Use this client for an AI-powered agent** unchecked. It cannot be
+     changed afterwards; ticking it means deleting the client and starting over.
+4. Under **Authorized redirect URIs**, add exactly:
    ```
    https://<extension-id>.chromiumapp.org/google
    ```
-   The match is byte-for-byte, including the trailing path. Leave **Authorized
-   JavaScript origins** empty.
-3. On the consent screen, add only the scopes `openid` and `email`. These are
-   non-sensitive, so the app does not need Google's verification review and is
-   not subject to the 100-user cap.
-4. Copy the **Client ID**. Keep the **Client secret** on screen for step 4.
+   Byte-for-byte, and **with no trailing slash** — `getRedirectURL('google')`
+   in [`src/lib/auth.js`](src/lib/auth.js) produces a URL ending in `/google`.
+   Add a second URI for your unpacked dev id if you did not pin the key in
+   step 1. Leave **Authorized JavaScript origins** empty.
+5. Leave the publishing status on **Testing**. Normally that would be a trap
+   — a 100-user cap, consent expiring after 7 days, a warning screen — but
+   Google documents an explicit exception for an app requesting only name,
+   email and profile: those users need not be listed, see no warning, and
+   their authorizations do not expire. The carve-out is keyed to the *scopes*,
+   not to the status, which is why step 2 matters: add one other scope and all
+   three restrictions come back at once, looking exactly like your own session
+   handling breaking.
+6. Copy the **Client ID**. Copy the **Client secret** now too — Google shows
+   it once and thereafter only its last four characters.
 
 Then put the client ID into [`src/lib/auth.js`](src/lib/auth.js):
 
@@ -196,6 +216,33 @@ practices** tab must say so. A mis-declared form is a rejection, not a nit.
 
 ---
 
+## 8. Rebuild and re-upload before you submit
+
+**This is the step most likely to cost you the launch.** `GOOGLE_CLIENT_ID` is
+a build-time constant: esbuild inlines it, so the zip carries whatever
+`src/lib/auth.js` held when it was built. The zip uploaded in step 1 was built
+before the client existed, so it has an empty one — correct then, fatal now.
+
+Review does not test sign-in. Submit that first zip and you get an approved,
+live listing on which every plan click dies inside the extension before it ever
+reaches the Worker. Nobody can buy anything, and no customer will tell you why.
+
+```bash
+npm run package
+```
+
+It now prints which of the two you are holding. It must say *"client id
+present. This package can be submitted for review."* Verify the artifact
+rather than `dist/`, because only the artifact is what you upload:
+
+```bash
+unzip -p roughcut.zip dist/background.js | grep -c apps.googleusercontent.com
+```
+
+Non-zero. Then upload the new zip over the draft, and only then submit.
+
+---
+
 ## Before you submit — verify
 
 With the published ID allowlisted and the Worker deployed:
@@ -204,5 +251,9 @@ With the published ID allowlisted and the Worker deployed:
    No `FORBIDDEN_ORIGIN`.
 2. Click a plan. A Google account chooser appears, then Dodo's checkout.
 3. Pay with the India test card `4576 2389 1277 1450`, `06/32`, `123`.
+   Do this **before** step 6 switches `DODO_MODE` to `"live"` — test cards are
+   refused in live mode, so once you have cut over, this check can no longer be
+   run at all. Check the webhook endpoint registered in *test* mode is
+   `/v1/dodo/webhook` too; an earlier draft of this guide gave the wrong path.
 4. Sign in on a **second browser profile** and confirm the plan is there.
    That is the whole point of this change, and the only way to know it works.
