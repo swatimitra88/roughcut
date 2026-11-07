@@ -22,6 +22,13 @@ DODO_CREDIT_ID = "<cde_...>"
 DODO_PRODUCTS = "starter=<pdt_...>,standard=<pdt_...>,pro=<pdt_...>,pack=<pdt_...>"
 CHECKOUT_RETURN_URL = "https://rough-cut.in/thanks"
 
+# Google sign-in. The client id is public — it identifies the application and
+# authorises nothing — but the Worker needs its own copy: it is sent in the
+# token exchange and is what an id token's "aud" claim is checked against, so a
+# token minted for some other application is refused. Must be the exact same
+# value as GOOGLE_CLIENT_ID in src/lib/auth.js. Sign-in stays off while empty.
+GOOGLE_CLIENT_ID = ""
+
 # Secrets (never in this file):
 #   wrangler secret put GEMINI_API_KEY
 #   wrangler secret put IP_SALT

@@ -93,8 +93,23 @@ Then put the client ID into [`src/lib/auth.js`](src/lib/auth.js):
 export const GOOGLE_CLIENT_ID = '<your-client-id>.apps.googleusercontent.com';
 ```
 
-A client ID is public and belongs in the extension. A client secret never does
-— that is why the token exchange happens on the Worker.
+And into `worker/wrangler.toml`, under `[vars]`, as the **same value**:
+
+```toml
+GOOGLE_CLIENT_ID = "<your-client-id>.apps.googleusercontent.com"
+```
+
+Both copies are needed, and they are needed for different reasons. The
+extension's copy builds the Google URL a person is sent to. The Worker's copy
+is sent in the token exchange and is what an id token's `aud` claim is checked
+against — without it, a token minted for any other application would be
+accepted. **Set only one and sign-in does not start at all**: the Worker treats
+a missing client ID as "sign-in not configured" and every checkout comes back
+`SIGNIN_UNAVAILABLE`.
+
+A client ID is public and belongs in both. A client secret belongs in neither
+— that is why the token exchange happens on the Worker, against a value set in
+step 4.
 
 ---
 
@@ -107,7 +122,13 @@ shell history:
 npx wrangler secret put GOOGLE_CLIENT_SECRET
 ```
 
-Paste the client secret from step 3 at the prompt.
+Paste the client secret from step 3 at the prompt. A secret is set on the
+deployed Worker immediately, but the `GOOGLE_CLIENT_ID` you put in
+`wrangler.toml` is not — that one only takes effect on the next deploy:
+
+```bash
+npx wrangler deploy
+```
 
 The session secret signs the tokens the extension carries. Generate it and pipe
 it straight in, so the value never appears on screen:
