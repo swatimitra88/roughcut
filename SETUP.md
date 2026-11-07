@@ -165,7 +165,11 @@ Still `test` today, so real cards are never charged.
 
 1. In Dodo, create the four products and the credit entitlement in **live**
    mode, and create a live webhook pointing at
-   `https://roughcut-api.roughcut-aria.workers.dev/v1/webhook`.
+   `https://roughcut-api.roughcut-aria.workers.dev/v1/dodo/webhook`
+   — copy that path exactly. The Worker answers webhooks only at
+   `/v1/dodo/webhook`; anything else 404s, and a 404 on a webhook means Dodo
+   takes the money while the buyer gets no credits. Dodo retries 8 times over
+   ~28 hours and then stops, so a wrong path is silent and permanent.
 2. Update `worker/wrangler.toml` in one edit: `DODO_MODE = "live"`, plus the
    live `DODO_BUSINESS_ID`, `DODO_CREDIT_ID` and all four `DODO_PRODUCTS` IDs.
    Mixing a live mode with test IDs silently fails.
