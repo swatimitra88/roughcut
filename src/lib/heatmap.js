@@ -1,9 +1,16 @@
 // Reads YouTube's "most replayed" heatmap (the wavy graph on the progress bar).
 //
 // A content script runs in an isolated world, so `window.ytInitialData` — where this data
-// lives — is not readable directly. Rather than inject into the main world, we get the same
-// JSON two other ways: the inline <script> tag that YouTube server-renders it into, and the
-// same-origin InnerTube `next` endpoint. Both stay inside the isolated world.
+// lives — is not readable directly. Both sources below therefore read only what the page has
+// already put in front of us: the inline <script> tag YouTube server-renders the JSON into,
+// and the heatmap path it has already drawn on the progress bar.
+//
+// An earlier version also called YouTube's internal /youtubei/v1/next endpoint when the
+// inline blob was stale. That was dropped deliberately: it is an undocumented interface, and
+// a payment processor's acceptance policy restricts calling another platform's private APIs.
+// The rendered-SVG read covers the same case — after an SPA navigation the graph is in the
+// DOM even though the inline blob still describes the previous video — so the capability
+// survives without the private call.
 
 const HEATMAP_MARKER_TYPE = 'MARKER_TYPE_HEATMAP';
 
@@ -23,15 +30,9 @@ export async function getHeatmap() {
     const fromInline = readEntityMarkers(inline, videoId);
     if (fromInline) return fromInline;
 
-    const next = await fetchNext(videoId);
-    const fromApi = readEntityMarkers(next, videoId);
-    if (fromApi) return fromApi;
-
-    // The legacy shape carries no video id of its own, so it is only read from the freshly
-    // fetched response — reading it from the inline blob could return the previous video's.
-    const fromLegacy = readLegacyMarkers(next);
-    if (fromLegacy) return fromLegacy;
-
+    // Whatever the player has actually drawn. Null when the video has no most-replayed data,
+    // and also in the brief window after a navigation before the graph is painted — in both
+    // cases the caller simply sends no replay hint, and Gemini picks clips unaided.
     return readRenderedSvg();
   } catch {
     return null;
@@ -123,27 +124,6 @@ function readEntityMarkers(data, videoId) {
 }
 
 // Pre-2023 shape, kept because it costs nothing to check on an object we already parsed.
-function readLegacyMarkers(data) {
-  const markersMap = data?.playerOverlays?.playerOverlayRenderer?.decoratedPlayerBarRenderer
-    ?.decoratedPlayerBarRenderer?.playerBar?.multiMarkersPlayerBarRenderer?.markersMap;
-  if (!markersMap) return null;
-
-  for (const entry of markersMap) {
-    const heatMarkers = entry?.value?.heatmap?.heatmapRenderer?.heatMarkers;
-    if (!heatMarkers) continue;
-
-    const markers = normalize(heatMarkers, (m) => {
-      const r = m.heatMarkerRenderer;
-      return {
-        startSec: Number(r.timeRangeStartMillis) / 1000,
-        durationSec: Number(r.markerDurationMillis) / 1000,
-        intensity: Number(r.heatMarkerIntensityScoreNormalized),
-      };
-    });
-    if (markers) return markers;
-  }
-  return null;
-}
 
 function normalize(rawMarkers, map) {
   if (!Array.isArray(rawMarkers) || !rawMarkers.length) return null;
@@ -206,48 +186,7 @@ function sliceBalancedObject(text, start) {
 // Same-origin InnerTube call — always describes the video we're on, so it covers the SPA
 // navigation case where the inline blob is stale. This is the same `next` endpoint yt-dlp
 // falls back to when a page's embedded data is missing.
-async function fetchNext(videoId) {
-  const cfg = getYtCfg();
-  if (!cfg.clientVersion) return null;
 
-  const resp = await fetch('/youtubei/v1/next?prettyPrint=false', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      context: {
-        client: {
-          clientName: 'WEB',
-          clientVersion: cfg.clientVersion,
-          hl: cfg.hl || 'en',
-          gl: cfg.gl || 'US',
-          visitorData: cfg.visitorData || '',
-        },
-      },
-      videoId,
-    }),
-  });
-  if (!resp.ok) return null;
-  return resp.json();
-}
-
-function getYtCfg() {
-  for (const script of document.querySelectorAll('script')) {
-    const m = script.textContent?.match(/ytcfg\.set\s*\((\{.+?\})\s*\)/s);
-    if (!m) continue;
-    try {
-      const cfg = JSON.parse(m[1]);
-      if (cfg.INNERTUBE_CLIENT_VERSION) {
-        return {
-          clientVersion: cfg.INNERTUBE_CLIENT_VERSION,
-          visitorData: cfg.VISITOR_DATA,
-          hl: cfg.HL,
-          gl: cfg.GL,
-        };
-      }
-    } catch { /* try the next script tag */ }
-  }
-  return {};
-}
 
 // Last resort: the curve the player actually drew. This is a smoothed Bézier rendering of the
 // markers rather than the markers themselves, so timings are approximate — but the element
