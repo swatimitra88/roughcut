@@ -105,6 +105,20 @@ export async function balance(env, customerId) {
   return null;
 }
 
+// One payment record; null when Dodo says there is no such payment; and
+// { unavailable: true } when Dodo could not be asked (network, 429, 5xx). The
+// caller must treat that last one as "try later", never as "no".
+export async function getPayment(env, paymentId) {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(paymentId || ''))) return null;
+  let r = await call(env, 'GET', `/payments/${paymentId}`);
+  if (retryable(r.status)) r = await call(env, 'GET', `/payments/${paymentId}`);
+  if (retryable(r.status)) {
+    console.error('dodo payment lookup unavailable', r.status);
+    return { unavailable: true };
+  }
+  return r.status === 200 && r.data && typeof r.data === 'object' ? r.data : null;
+}
+
 export async function createCheckout(env, { productId, nonce, customerId }) {
   const r = await call(env, 'POST', '/checkouts', {
     product_cart: [{ product_id: productId, quantity: 1 }],

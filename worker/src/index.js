@@ -8,7 +8,12 @@ const MODEL = 'gemini-3.7-flash';
 // "high demand" 503s while 3.7 served normally. Same price and token rate
 // across all three, so falling through costs nothing and keeps the product up.
 const MODEL_CHAIN = ['gemini-3.7-flash', 'gemini-3.8-flash', 'gemini-3.6-flash'];
-const CAPACITY_STATUSES = new Set([429, 503]);
+// 404 is here too: it is what a retired or misspelt model id returns, and the
+// chain exists precisely so that one bad id does not take the product down.
+const CAPACITY_STATUSES = new Set([429, 503, 404]);
+// Video analysis of a 30-minute file takes most of a minute. Past this the
+// request is treated as lost and refunded rather than left hanging.
+const GEMINI_TIMEOUT_MS = 120000;
 const CACHE_VERSION = 'v3';
 
 // Credits are the unit people buy. One credit covers a video up to 15
@@ -229,7 +234,15 @@ const FAIL_TTL = 6 * 60 * 60;
 // stored. Everything keys on a salted hash of it.
 async function identify(env, installId, clientIp, token) {
   const install = await digest(env, 'install', installId);
-  const session = token ? await auth.readSession(env, token) : null;
+  let session = token ? await auth.readSession(env, token) : null;
+  // A deleted account's still-valid tokens must not recreate it on the next
+  // request. Treating the token as expired makes the extension drop it and
+  // carry on anonymously, which is what the person asked for.
+  if (session) {
+    const gone = await env.DB.prepare('SELECT 1 FROM deleted_accounts WHERE uid_hash = ?')
+      .bind(await sha256Hex(session.uid)).first().catch(() => null);
+    if (gone) session = null;
+  }
   const uid = session ? session.uid : null;
 
   let customer = null;
@@ -786,12 +799,15 @@ async function handleCheckout(body, env, origin, who) {
   }
 
   // Clicking the same plan again reopens the same checkout instead of
-  // creating another one: every new session is a call on our Dodo key.
+  // creating another one: every new session is a call on our Dodo key. Scoped
+  // to the account as well as the browser — the stored row's uid is who the
+  // payment will be credited to, so a second account signing in inside the
+  // window must never be handed the first account's checkout.
   const now = Date.now();
   const recent = await env.DB.prepare(
-    `SELECT url FROM checkouts WHERE install = ?1 AND plan = ?2 AND url IS NOT NULL AND failed_at IS NULL
+    `SELECT url FROM checkouts WHERE install = ?1 AND plan = ?2 AND uid = ?4 AND url IS NOT NULL AND failed_at IS NULL
      AND created_at > ?3 ORDER BY created_at DESC LIMIT 1`
-  ).bind(who.install, plan, now - CHECKOUT_REUSE_MS).first();
+  ).bind(who.install, plan, now - CHECKOUT_REUSE_MS, who.uid).first();
   if (recent) return json({ url: recent.url }, 200, origin, env);
 
   const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM checkouts WHERE install = ?1 AND created_at > ?2')
@@ -826,6 +842,12 @@ async function handleAuthSession(body, env, origin, who) {
     redirectUri: typeof body.redirectUri === 'string' ? body.redirectUri : '',
   });
   if (r.error) return json({ error: r.error }, r.error === 'SIGNIN_UNAVAILABLE' ? 503 : 400, origin, env);
+
+  // A fresh Google sign-in lifts a deletion tombstone: it exists to kill the
+  // tokens minted before the deletion, not to bar the person from coming back.
+  // Logged rather than fatal so a missing table cannot take sign-in down.
+  await env.DB.prepare('DELETE FROM deleted_accounts WHERE uid_hash = ?').bind(await sha256Hex(r.uid)).run()
+    .catch(e => console.error('tombstone lift failed', e && e.message));
 
   const now = Date.now();
   await env.DB.prepare(
@@ -891,7 +913,9 @@ async function handleWebhook(request, env) {
       String(d.status || ''), d.next_billing_date || null, Date.now()).run();
     if (type === 'subscription.failed' || d.status === 'failed') await markCheckoutFailed(env, d.metadata);
   } else if (type === 'payment.succeeded' && customerId && (!d.status || d.status === 'succeeded')) {
-    await linkFromPayment(env, d, customerId);
+    if (await linkFromPayment(env, d, customerId) === 'unavailable') {
+      return new Response('upstream unavailable, retry', { status: 503 });
+    }
   } else if (type === 'payment.failed') {
     await markCheckoutFailed(env, d.metadata);
   }
@@ -907,8 +931,24 @@ async function linkFromPayment(env, d, customerId) {
   if (typeof nonce !== 'string' || !/^[a-f0-9]{32}$/.test(nonce)) return;
   const row = await env.DB.prepare('SELECT install, uid, session_id FROM checkouts WHERE nonce = ?').bind(nonce).first();
   if (!row) return;
-  if (!row.session_id || row.session_id !== d.checkout_session_id) {
-    console.error('checkout session mismatch', row.session_id ? 'differs' : 'none stored', d.checkout_session_id ? 'present' : 'absent');
+  // Dodo documents checkout_session_id on the payment object. Whether the
+  // webhook payload carries it is not documented, so when the event lacks it
+  // the payment is fetched rather than the link refused — refusing here would
+  // take the money and credit nobody, silently, for every purchase.
+  let sessionId = d.checkout_session_id || null;
+  if (!sessionId && d.payment_id) {
+    const payment = await dodo.getPayment(env, d.payment_id);
+    // Could not ask Dodo. Answering 200 here would end delivery and leave a
+    // paying customer unlinked for good; a 5xx makes Dodo deliver again, and
+    // everything below is idempotent, so a later attempt completes the link.
+    if (payment && payment.unavailable) {
+      console.error('checkout link deferred: payment lookup unavailable', d.payment_id);
+      return 'unavailable';
+    }
+    sessionId = (payment && payment.checkout_session_id) || null;
+  }
+  if (!row.session_id || row.session_id !== sessionId) {
+    console.error('checkout session mismatch', row.session_id ? 'differs' : 'none stored', sessionId ? 'present' : 'absent');
     return;
   }
   // Checkout requires sign-in, so this is always set. Without it there is
@@ -950,6 +990,11 @@ async function maintenance(env) {
   await env.DB.prepare('DELETE FROM checkouts WHERE created_at < ?').bind(now - 30 * 86400000).run();
   await env.DB.prepare('DELETE FROM unlocks WHERE pending = 1 AND created_at < ?').bind(now - 86400000).run();
   await env.DB.prepare('DELETE FROM analyses WHERE created_at < ?').bind(now - 86400000).run();
+  // A tombstone only needs to outlive the 60-day session tokens minted before
+  // the deletion. Past that nothing can recreate the account, and the privacy
+  // policy promises that nothing of the person remains.
+  await env.DB.prepare('DELETE FROM deleted_accounts WHERE deleted_at < ?').bind(now - 60 * 86400000).run()
+    .catch(e => console.error('tombstone prune failed', e && e.message));
 }
 
 // ── Gemini ───────────────────────────────────────────────────────────────────
@@ -962,8 +1007,16 @@ async function callGeminiText(prompt, apiKey, meter = null) {
   });
   let res;
   for (const m of MODEL_CHAIN) {
-    res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`,
-      { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    try {
+      res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`,
+        { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS) });
+    } catch (err) {
+      // A hung upstream must come back as a failure the caller can refund,
+      // not as a request that never answers. Google may or may not have
+      // billed it; refunding the person is the right default either way.
+      console.error('gemini unreachable', m, err && err.name);
+      throw upstreamError('UPSTREAM_TIMEOUT', false);
+    }
     if (!CAPACITY_STATUSES.has(res.status)) break;
     console.error('gemini capacity (synthesis)', m, res.status, 'trying next model');
   }
@@ -1010,8 +1063,16 @@ async function callGemini(videoUrl, apiKey, extra, spans = [], meter = null, fps
   let res, used;
   for (const m of chain) {
     used = m;
-    res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`,
-      { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    try {
+      res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`,
+        { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS) });
+    } catch (err) {
+      // A hung upstream must come back as a failure the caller can refund,
+      // not as a request that never answers. Google may or may not have
+      // billed it; refunding the person is the right default either way.
+      console.error('gemini unreachable', m, err && err.name);
+      throw upstreamError('UPSTREAM_TIMEOUT', false);
+    }
     if (!CAPACITY_STATUSES.has(res.status)) break;
     console.error('gemini capacity', m, res.status, 'trying next model');
   }
@@ -1060,13 +1121,22 @@ function shapeAnalysis(parsed, spans, watchedSec) {
     .filter(x => Number.isFinite(x.startSec) && Number.isFinite(x.endSec) && x.endSec > x.startSec && x.startSec < limit)
     .map(x => ({ ...x, startSec: Math.max(0, x.startSec), endSec: Math.min(limit, x.endSec) }));
 
+  // A model that offered chapters and had every one rejected did not describe
+  // a chapterless video — it wrote timestamps in a shape toSec does not read.
+  // Caching that would serve an empty chapter list for this video to everyone
+  // for 90 days, so it is treated as the failed call it is and refunded.
+  const chapters = timed(parsed.chapters);
+  if (Array.isArray(parsed.chapters) && parsed.chapters.length && !chapters.length) {
+    throw upstreamError('BAD_SHAPE', true);
+  }
+
   return {
     summary: {
       takeaways: parsed.takeaways.slice(0, 5).map(String),
       fullSummary: parsed.fullSummary,
       videoType: typeof parsed.videoType === 'string' ? parsed.videoType : 'other',
     },
-    chapters: timed(parsed.chapters).sort((a, b) => a.startSec - b.startSec).slice(0, 8),
+    chapters: chapters.sort((a, b) => a.startSec - b.startSec).slice(0, 8),
     // Replay-backed clips sit on a section viewers actually rewound to — evidence
     // the model cannot produce on its own — so they earn a lower bar and sort first.
     clips: timed(parsed.clips)
@@ -1209,6 +1279,12 @@ async function dodoCheck(env) {
     // Sign-in replaced them. Left on, Dodo keeps emailing buyers a key that
     // nothing accepts, and re-enabling it later would otherwise go unnoticed.
     if (d.license_key_enabled) problems.push(`${plan}: license keys on — turn them off, sign-in replaced them`);
+    // The Terms promise unused monthly videos do not roll over. The only place
+    // that is enforced is the credit expiry on the Dodo product, so a plan
+    // whose credits outlive the cycle is a contract the code cannot keep.
+    if (ce && d.is_recurring && (!ce.expires_after_days || ce.expires_after_days > 35 || ce.expires_after_days < 28)) {
+      problems.push(`${plan}: credits expire after ${ce.expires_after_days ?? 'never'} days — must match the monthly cycle (28–35), Terms say unused videos don't roll over`);
+    }
     if (d.is_recurring && !(d.price.payment_frequency_interval === 'Month' && d.price.payment_frequency_count === 1)) {
       problems.push(`${plan}: bills every ${d.price.payment_frequency_count} ${d.price.payment_frequency_interval}, expected every 1 Month`);
     }
@@ -1384,6 +1460,14 @@ function allowedOrigin(origin, env) {
   return allowlist(env).includes(origin);
 }
 
+// Unsalted on purpose: the Worker and the operator's shell script must both be
+// able to compute it, and its only job is to match a tombstone. A Google sub is
+// a 21-digit random number, so the digest cannot be walked back to the person.
+async function sha256Hex(value) {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(value)));
+  return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
 async function digest(env, purpose, value) {
   const data = new TextEncoder().encode(`${env.IP_SALT || 'salt'}:${purpose}:${value}`);
   const d = await crypto.subtle.digest('SHA-256', data);
@@ -1415,7 +1499,7 @@ function corsHeaders(origin, env) {
   return {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'content-type',
+    'Access-Control-Allow-Headers': 'content-type, authorization',
     'Access-Control-Max-Age': '86400',
     'Vary': 'Origin',
   };

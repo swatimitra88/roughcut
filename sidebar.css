@@ -1088,7 +1088,7 @@
   text-overflow: ellipsis;
 }
 #yt-summarizer-sidebar .yt-sum-plan.is-best .yt-sum-plan-name::after {
-  content: "Best value";
+  content: "Popular";
   margin-left: 8px;
   font-size: 9.5px;
   font-weight: 600;
@@ -1141,12 +1141,13 @@
   background: var(--yts-surface-2);
   color: var(--yts-em-200);
 }
+#yt-summarizer-sidebar .yt-sum-plans-note a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+#yt-summarizer-sidebar .yt-sum-plans-note + .yt-sum-plans-note { margin-top: 4px; }
 #yt-summarizer-sidebar .yt-sum-plans-note {
   margin: 10px 0 0;
   font-size: 11px;
   line-height: 1.5;
   color: var(--yts-text-dim);
-  cursor: help;
 }
 #yt-summarizer-sidebar .yt-sum-pack {
   margin: 10px 0 0;

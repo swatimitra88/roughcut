@@ -82,6 +82,10 @@ export async function refreshAccount() {
   return data.error ? { ...(await getAccount()), error: data.error } : getAccount();
 }
 
+// The server gives Gemini two minutes; this is the outer bound, so a request
+// that is genuinely lost ends in a message instead of a spinner that never stops.
+const REQUEST_TIMEOUT_MS = 150000;
+
 export async function post(kind, payload) {
   const installId = await getInstallId();
   const token = await getSession();
@@ -95,9 +99,10 @@ export async function post(kind, payload) {
         ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify({ installId, ...payload }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
-  } catch {
-    return { error: 'NETWORK' };
+  } catch (err) {
+    return { error: err && err.name === 'TimeoutError' ? 'TIMEOUT' : 'NETWORK' };
   }
 
   const data = await res.json().catch(() => ({}));

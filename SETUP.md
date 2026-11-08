@@ -181,7 +181,24 @@ re-enabling them later will not go unnoticed.
 
 ## 6. Go live on payments
 
-Still `test` today, so real cards are never charged.
+The Worker still points at Dodo's **test** mode (`DODO_MODE = "test"`), so real cards
+are never charged — that is this section's job to change. Dodo's own side is already done:
+
+**Verification is complete** (confirmed 8 Nov 2026): Product Information, Personal
+Information and Bank Verification all approved, and the dashboard reports live payments
+active. Nothing in this section needs re-submitting. What remains below is purely your own
+cutover from test resources to live ones — and **before** you make it, run the test-card
+purchase in *Before you submit — verify* at the end of this guide. Test cards are refused
+in live mode, so that check cannot be done afterwards.
+
+Two notes kept from deciding the category, because they still bind after approval. Dodo's
+welcomed list is three entries — "SaaS & AI products", "Digital goods", "Templates, Plugins
+& Apps" — and Roughcut is the first; there is no consumer-vs-business axis. More importantly
+the policy enforces an ongoing *match* between the approved submission and what actually
+ships, so changing what the product does can put you out of alignment with an approval you
+already hold. "Proxy, cloaking, or anti-terms tools" is the clause to watch: it stopped
+applying the day the private YouTube endpoint came out of `src/lib/heatmap.js`, and would
+apply again if it ever went back in.
 
 1. In Dodo, create the four products and the credit entitlement in **live**
    mode, and create a live webhook pointing at
@@ -212,7 +229,36 @@ practices** tab must say so. A mis-declared form is a rejection, not a nit.
 - Write a one-line justification for each permission: `storage` (the library),
   `scripting` (show the panel in tabs already open at install),
   `unlimitedStorage` (the library grows), `identity` (sign in to buy)
+- The form asks separately about the two **host permissions**:
+  `https://www.youtube.com/*` (the panel lives on watch pages and reads the
+  replay graph YouTube draws there) and
+  `https://roughcut-api.roughcut-aria.workers.dev/*` (the extension's own API)
+- **Single purpose**, one sentence: *Summarizes the YouTube video you are
+  watching into key takeaways, clickable chapters and clip suggestions.*
 - Certify the three Limited Use statements
+
+### The Store listing tab, which is a separate rejection
+
+The Submit button stays disabled until the listing has **at least one 1280×800
+(or 640×400) screenshot**. A 440×280 small promo tile is optional but fills the
+card in search results. Both now exist: four 1280×800 frames captured from the
+real extension in `store/screenshots/`, and `store/promo-tile-440x280.png`. The
+detailed description, single-purpose line and every permission justification are
+in `store/listing.md`, ready to paste; the 120-character summary in
+`manifest.json` is what the dashboard shows as the short one.
+
+### Publishing the site
+
+The pages at rough-cut.in deploy separately from the API, and the API deploy
+never touches them:
+
+```bash
+cd site && npx wrangler deploy
+```
+
+Run that after any edit under `site/public/`. The privacy URL above, the
+`/thanks` return page, and the three policy links inside the extension all point
+at this deployment.
 
 ---
 
@@ -257,3 +303,50 @@ With the published ID allowlisted and the Worker deployed:
    `/v1/dodo/webhook` too; an earlier draft of this guide gave the wrong path.
 4. Sign in on a **second browser profile** and confirm the plan is there.
    That is the whole point of this change, and the only way to know it works.
+
+---
+
+## Operations once people are paying
+
+**Backup.** `links` is the only record of which Google account owns which Dodo
+customer; lose it and every paying customer is locked out with their credits
+intact at Dodo. From `worker/`:
+
+```bash
+npm run db:backup
+```
+
+writes `backups/roughcut-<date>.sql` (git-ignored — it contains email
+addresses). Run it before any migration (0007 is the one pending today) and
+after the first real purchases.
+
+**Migration, once.** Before deploying the Worker that carries the tombstone
+check, from `worker/`:
+
+```bash
+npm run db:backup && npm run db:migrate
+```
+
+That applies `migrations/0007_deleted_accounts.sql` — the table
+`scripts/delete-account.sh` writes and `identify()` reads. Without it the delete
+script fails on its first statement with `no such table`, and nothing is deleted.
+
+**Deleting an account.** The privacy policy promises deletion within 30 days of
+a request to support@. From `worker/`:
+
+```bash
+scripts/delete-account.sh <google-uid>
+```
+
+It prints the Dodo customer id first — Dodo holds the buyer's name and payment
+records as merchant of record, so the request must go to them too — then
+removes every row and tombstones a hash of the uid so a still-valid session
+token cannot recreate the account. A fresh Google sign-in lifts the tombstone —
+it blocks old tokens, not the person — and tombstones expire after 60 days.
+
+**Spend ceiling.** `DAILY_CALL_CAP` in `wrangler.toml` is the most free Gemini
+calls the Worker will make in a day, and therefore the most the free tier can
+cost: roughly $0.06 a video, so 300 is about $18 a day worst case. Raise it as
+paying customers justify it, and keep a Google Cloud budget alert on the Gemini
+project as the backstop.
+

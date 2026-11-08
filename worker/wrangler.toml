@@ -8,8 +8,10 @@ workers_dev = true
 ALLOWED_EXTENSION_IDS = "<dev-extension-id>"
 # Circuit breakers: refuse new Gemini calls past these many in a UTC day.
 # Free and paid calls have separate budgets so free-tier abuse cannot lock
-# paying customers out.
-DAILY_CALL_CAP = "2000"
+# paying customers out. The free cap is the spend ceiling on calls with no
+# revenue behind them: at roughly $0.06 per 30-minute video, 300 a day is
+# about $18 a day worst case. Raise it when paying customers justify it.
+DAILY_CALL_CAP = "300"
 DAILY_PAID_CAP = "6000"
 # Dodo Payments. Not secrets — the API key is (wrangler secret put DODO_API_KEY).
 # A license key is only honoured if Dodo says it belongs to this business and

@@ -65,12 +65,26 @@ export async function folderReady(handle, { prompt = false } = {}) {
 }
 
 export function fileNameFor(entry) {
-  const slug = (entry.title || 'untitled')
+  // Letters and digits in any script, as content.js does: stripping to
+  // [a-z0-9] named every Hindi or Japanese video "untitled".
+  const slug = (entry.title || '')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, '-')
     .replace(/^-|-$/g, '')
     .slice(0, 70) || 'untitled';
   return `${slug}-${entry.videoId}.md`;
+}
+
+// Appends the start time without assuming the URL already has a query string:
+// a youtu.be link has none, and "&t=" would become part of its path.
+export function urlAt(url, sec) {
+  try {
+    const u = new URL(url);
+    u.searchParams.set('t', `${Math.max(0, Math.round(sec))}s`);
+    return u.href;
+  } catch {
+    return url;
+  }
 }
 
 export function toMarkdown(entry) {
@@ -109,7 +123,7 @@ export function toMarkdown(entry) {
   if (entry.chapters?.length) {
     L.push('## Chapters', '');
     entry.chapters.forEach(c => {
-      L.push(`- **[${fmt(c.startSec)}](${url}&t=${Math.round(c.startSec)}s)** — ${c.title}`);
+      L.push(`- **[${fmt(c.startSec)}](${urlAt(url, c.startSec)})** — ${c.title}`);
       if (c.detail) L.push(`  ${c.detail}`);
     });
     L.push('');
@@ -120,7 +134,7 @@ export function toMarkdown(entry) {
     entry.clips.forEach(c => {
       const flag = c.replayBacked ? ' · most replayed' : '';
       L.push(`### ${c.hook}`);
-      L.push(`[${fmt(c.startSec)}–${fmt(c.endSec)}](${url}&t=${Math.round(c.startSec)}s) · score ${Math.round(c.score)}${flag}`, '');
+      L.push(`[${fmt(c.startSec)}–${fmt(c.endSec)}](${urlAt(url, c.startSec)}) · score ${Math.round(c.score)}${flag}`, '');
       if (c.why) L.push(c.why, '');
       if (c.caption) L.push(`> ${c.caption}`, '');
     });

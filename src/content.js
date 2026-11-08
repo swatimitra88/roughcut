@@ -207,7 +207,8 @@ async function buildSidebar() {
           <p id="yt-sum-pack" class="yt-sum-pack" hidden></p>
           <p id="yt-sum-signin-note" class="yt-sum-plans-note" hidden>You'll sign in with Google, so your plan works on any computer</p>
           <p id="yt-sum-plans-error" class="yt-sum-plans-error" hidden></p>
-          <p class="yt-sum-plans-note" title="A video over 15 minutes counts as 2. Plans renew monthly; cancel any time.">Videos over 15 min count as 2 · Cancel anytime</p>
+          <p class="yt-sum-plans-note">Plans renew monthly · Cancel anytime · Videos over 15 min count as 2</p>
+          <p class="yt-sum-plans-note"><a href="https://rough-cut.in/terms" target="_blank" rel="noopener">Terms</a> · <a href="https://rough-cut.in/refunds" target="_blank" rel="noopener">Refunds</a> · Checkout by Dodo Payments</p>
           <div class="yt-sum-plans-foot">
             <button id="yt-sum-plans-back" class="yt-sum-ghost" type="button">Not now</button>
           </div>
@@ -649,6 +650,12 @@ async function runAnalysis(focus = 'summary') {
   showState('loading');
   setBusy(meta.videoId, true);
 
+  // Long videos take most of a minute; past that a quiet skeleton reads as a
+  // hang, so the label says what is happening.
+  const stall = setTimeout(() => {
+    if (getVideoId() === meta.videoId) setText('yt-sum-loading-label', 'Still reading — long videos take about a minute');
+  }, 40000);
+
   try {
     const res = await chrome.runtime.sendMessage({
       type: 'ANALYZE',
@@ -689,6 +696,7 @@ async function runAnalysis(focus = 'summary') {
     if (getVideoId() !== meta.videoId) return paintCost();
     showError('UNKNOWN');
   } finally {
+    clearTimeout(stall);
     setBusy(meta.videoId, false);
   }
 }
@@ -771,7 +779,7 @@ function showPaywall(res) {
   if (res.error === 'MORE') {
     title = 'More videos';
     const have = spendable(a);
-    msg = !a.linked ? `${a.free ?? 0} of ${a.freeLimit || 3} free left` : have === null ? '' : `${videoWord(have)} left`;
+    msg = !a.linked ? `${a.free ?? '…'} of ${a.freeLimit || 3} free left` : have === null ? '' : `${videoWord(have)} left`;
   } else if (res.error === 'LIMIT_REACHED') {
     const back = futureDate(a.resetsOn);
     title = a.free > 0 ? 'Not enough left' : 'Free videos used';
@@ -872,7 +880,10 @@ function renderPlans(acct) {
     const link = document.createElement('button');
     link.type = 'button';
     link.className = 'yt-sum-pack-link';
-    link.textContent = `or buy ${pack.credits} videos once, no subscription — ${pack.price}`;
+    // A subscriber sees no plans above it, so there is nothing for "or" to follow.
+    link.textContent = subscribed
+      ? `Buy ${pack.credits} more videos once — ${pack.price}`
+      : `or buy ${pack.credits} videos once, no subscription — ${pack.price}`;
     link.title = `${pack.credits} videos for one payment. Use them within a year.`;
     link.addEventListener('click', () => buy(link, { type: 'CHECKOUT', plan: pack.id }));
     packWrap.appendChild(link);
@@ -900,7 +911,8 @@ async function buy(btn, message) {
 // Users should never see a raw error code. None of these say whether the
 // video was counted: that is known only from the reply (see showError).
 const ERROR_TEXT = {
-  LIMIT_REACHED: 'Free videos used up.',
+  LIMIT_REACHED: 'Not enough free videos left.',
+  TIMEOUT: 'Took too long. Try again.',
   NO_CREDITS: 'No videos left.',
   RATE_LIMITED_NETWORK: 'Network free limit reached.',
   RATE_LIMITED: 'Too many requests. Wait a minute.',
@@ -917,6 +929,9 @@ const ERROR_TEXT = {
   NEED_TWO_VIDEOS: 'Select two summarized videos.',
   EMPTY_RESPONSE: 'Empty answer. Try again.',
   NO_VIDEO: "Can't find the video. Reload the page.",
+  SIGNIN_UNAVAILABLE: "Sign-in isn't available right now.",
+  SIGNIN_CANCELLED: 'Sign-in was cancelled.',
+  SIGNIN_FAILED: "Sign-in didn't complete. Try again.",
 };
 
 function humanError(err) {
@@ -1210,7 +1225,9 @@ function setAnalysisState(kind, state) {
 }
 
 function seekTo(sec) {
-  const video = document.querySelector('video');
+  // The first <video> in document order is not reliably the player: hover
+  // previews in the related column and the miniplayer can come before it.
+  const video = document.querySelector('#movie_player video') || document.querySelector('video');
   if (video) {
     video.currentTime = sec;
     video.play?.();
@@ -1256,11 +1273,20 @@ function renderChapters(chapters) {
   setAnalysisState('chapters', 'list');
 }
 
+// Reading the replay graph means scanning a multi-megabyte script on the main
+// thread, and two callers want it for the same video, so it is kept per video
+// id. An empty result is not kept: the graph can be painted late.
+let hotspotCache = { videoId: null, spans: [] };
+
 async function collectHotspots() {
+  const videoId = getVideoId();
+  if (videoId && hotspotCache.videoId === videoId && hotspotCache.spans.length) return hotspotCache.spans;
   try {
     const { getHeatmap, findPeaks } = await import('./lib/heatmap.js');
     const heatmap = await getHeatmap();
-    return heatmap ? findPeaks(heatmap, 5) : [];
+    const spans = heatmap ? findPeaks(heatmap, 5) : [];
+    if (videoId && spans.length) hotspotCache = { videoId, spans };
+    return spans;
   } catch {
     return [];
   }
@@ -1351,11 +1377,18 @@ function resetAnalysisPanels() {
 // The length is often unknown when the panel first paints, so the cost line
 // is repainted once the player has loaded the video's metadata. The mark holds
 // this copy's token: an orphaned copy's '1' left the fresh copy unhooked.
-function watchDuration() {
+function watchDuration(attempt = 0) {
   const v = document.querySelector('#movie_player video') || document.querySelector('video');
-  if (v && v.dataset.rcWatched !== COPY_TOKEN) {
+  if (!v) {
+    // The player element can arrive after the panel does; without a retry the
+    // cost line would promise "1–2 videos" for the whole visit.
+    if (attempt < 20) setTimeout(() => watchDuration(attempt + 1), 500);
+    return;
+  }
+  if (v.dataset.rcWatched !== COPY_TOKEN) {
     v.dataset.rcWatched = COPY_TOKEN;
     v.addEventListener('durationchange', () => paintCost());
+    paintCost();
   }
 }
 

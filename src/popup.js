@@ -115,7 +115,10 @@ function setView(name) {
 async function reload() {
   [entries, queued, collections] = await Promise.all([listLibrary(), listQueue(), listCollections()]);
   render();
-  if (typeof paintStorage === 'function') await paintStorage();
+  await paintStorage();
+  // The folder offer depends on how many entries exist, which this just changed
+  // — but not before the folder handle is known, or it flashes for folder users.
+  if (vaultLoaded) await paintNudge();
 }
 
 function matches(e, q) {
@@ -584,7 +587,11 @@ function selectDetailTab(name) {
 
 function openAt(entry, sec) {
   const base = safeWatchUrl(entry);
-  if (base) chrome.tabs.create({ url: `${base}&t=${Math.max(0, Math.round(sec))}s` });
+  if (!base) return;
+  // Set as a parameter, not appended: a youtu.be URL has no query string yet.
+  const u = new URL(base);
+  u.searchParams.set('t', `${Math.max(0, Math.round(sec))}s`);
+  chrome.tabs.create({ url: u.href });
 }
 
 function renderDetailChapters(entry) {
@@ -726,6 +733,7 @@ const ERRORS = {
   SIGNIN_CANCELLED: 'Sign-in was cancelled.',
   SIGNIN_FAILED: "Sign-in didn't complete. Try again.",
   SIGNIN_UNAVAILABLE: 'Sign-in is unavailable right now.',
+  TIMEOUT: 'Took too long. Try again.',
   AUTH_REQUIRED: 'Sign in to buy.',
   AUTH_EXPIRED: 'Signed out. Sign in again to buy.',
   NEED_TWO_VIDEOS: 'Select two summarized videos.',
@@ -809,8 +817,11 @@ function paintPlan() {
   list.textContent = '';
   for (const p of PLANS) {
     // A second subscription would bill twice; switching happens in "Manage plan".
-    if (subscribed && p.id !== 'pack') continue;
-    const b = el('button', 'plan' + (p.best && !subscribed ? ' is-best' : ''));
+    if (subscribed) continue;
+    // The one-off pack goes under the plans, not beside them — the sidebar's
+    // reasoning applies here too: $6 once next to $5 a month reads as a mistake.
+    if (p.per === 'once') continue;
+    const b = el('button', 'plan' + (p.best ? ' is-best' : ''));
     b.type = 'button';
     b.appendChild(el('span', 'plan-name', p.name));
     b.appendChild(el('span', 'plan-credits', `${p.credits} videos`));
@@ -820,6 +831,24 @@ function paintPlan() {
     b.appendChild(price);
     b.addEventListener('click', () => billing(b, { type: 'CHECKOUT', plan: p.id }));
     list.appendChild(b);
+  }
+
+  // Under the card, not inside it, as in the sidebar. A subscriber sees no plans
+  // above it, so there is nothing for "or" to follow.
+  const pack = PLANS.find(p => p.per === 'once');
+  const packWrap = $('plan-pack');
+  packWrap.textContent = '';
+  packWrap.hidden = true;
+  if (pack) {
+    const label = subscribed
+      ? `Buy ${pack.credits} more videos once — ${pack.price}`
+      : `or buy ${pack.credits} videos once, no subscription — ${pack.price}`;
+    const link = el('button', 'plan-link', label);
+    link.type = 'button';
+    link.title = `${pack.credits} videos for one payment. Use them within a year.`;
+    link.addEventListener('click', () => billing(link, { type: 'CHECKOUT', plan: pack.id }));
+    packWrap.appendChild(link);
+    packWrap.hidden = false;
   }
 
   paintCreditNudge(a, paidKnown ? total : null);
@@ -917,6 +946,7 @@ async function loadAccount() {
 
 // ── Markdown folder ──────────────────────────────────────────────────────────
 let vaultHandle = null;
+let vaultLoaded = false; // true once initVault has read the stored folder handle
 
 async function paintStorage() {
   const { bytes, pressure } = await vault.storageUsed();
@@ -953,8 +983,9 @@ function paintVault(status) {
 }
 
 async function initVault() {
-  if (!vault.isSupported()) return paintVault();
+  if (!vault.isSupported()) { vaultLoaded = true; return paintVault(); }
   vaultHandle = await vault.getFolder().catch(() => null);
+  vaultLoaded = true;
   paintVault(vaultHandle ? '' : 'Not connected');
 
   // Silent catch-up on open. Without permission we say so rather than failing
@@ -1033,8 +1064,8 @@ function wire() {
     await navigator.clipboard.writeText(formatText(currentEntry));
     flash(ev.currentTarget, 'Copied');
   });
-  $('detail-txt').addEventListener('click', () => currentEntry && download(`${slug(currentEntry.title)}.txt`, formatText(currentEntry), 'text/plain'));
-  $('detail-md').addEventListener('click', () => currentEntry && download(`${slug(currentEntry.title)}.md`, formatMarkdown(currentEntry), 'text/markdown'));
+  $('detail-txt').addEventListener('click', () => currentEntry && download(`${slug(currentEntry.title) || currentEntry.videoId}.txt`, formatText(currentEntry), 'text/plain'));
+  $('detail-md').addEventListener('click', () => currentEntry && download(`${slug(currentEntry.title) || currentEntry.videoId}.md`, formatMarkdown(currentEntry), 'text/markdown'));
   $('detail-open').addEventListener('click', () => {
     const url = currentEntry && safeWatchUrl(currentEntry);
     if (url) chrome.tabs.create({ url });

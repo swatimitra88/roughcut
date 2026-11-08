@@ -17,6 +17,10 @@
 <h1>Payment didn't go through.</h1>
 <p class="lede">Nothing was charged. Go back to YouTube and pick a plan again, or try a different card.</p>
 </div>
+<div id="pending" hidden>
+<h1>Thanks — confirming your payment.</h1>
+<p class="lede">Roughcut updates within a minute of Dodo confirming. Your receipt arrives by email.</p>
+</div>
 <p style="font-size:14px">Questions: <a href="mailto:support@rough-cut.in">support@rough-cut.in</a></p>
 <script>
 // Dodo sends buyers here after both successful and failed payments, with the
@@ -25,11 +29,13 @@
 (function () {
   var status = (new URLSearchParams(location.search).get('status') || '').toLowerCase();
   var ok = ['succeeded', 'active', 'paid', 'success'];
-  if (status && ok.indexOf(status) === -1) {
-    document.getElementById('ok').hidden = true;
-    document.getElementById('fail').hidden = false;
-    document.title = "Payment didn't go through — Roughcut";
-  }
+  var failed = ['failed', 'cancelled', 'canceled', 'declined', 'expired'];
+  // No status at all is a bookmark or a bare visit, not a purchase, so it is
+  // not told "You're in"; an unfamiliar status is left to the webhook to settle.
+  var show = ok.indexOf(status) !== -1 ? 'ok' : failed.indexOf(status) !== -1 ? 'fail' : 'pending';
+  ['ok', 'fail', 'pending'].forEach(function (id) { document.getElementById(id).hidden = id !== show; });
+  if (show === 'fail') document.title = "Payment didn't go through — Roughcut";
+  if (show === 'pending') document.title = "Confirming your payment — Roughcut";
 })();
 </script>
 </div></main>

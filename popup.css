@@ -921,7 +921,9 @@ ol, ul { list-style: none; }
   display: inline-block; width: 28px; margin-left: 2px; text-align: left;
   font-size: 10.5px; font-weight: 500; color: var(--yts-text-dim);
 }
-.plan-note { margin-top: 10px; font-size: 11px; line-height: 1.5; color: var(--yts-text-dim); cursor: help; }
+.plan-note { margin-top: 10px; font-size: 11px; line-height: 1.5; color: var(--yts-text-dim); }
+.plan-note + .plan-note { margin-top: 2px; }
+.plan-note a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .select-note.is-error { color: var(--yts-danger); margin-top: 8px; }
 
 /* A failed checkout, said once above the plans: what happened, then the

@@ -155,7 +155,11 @@ function parseInlineInitialData() {
     const json = sliceBalancedObject(text, start);
     if (!json) continue;
     try {
-      return JSON.parse(json);
+      const obj = JSON.parse(json);
+      // A script that merely mentions ytInitialData and is followed by some
+      // balanced object would otherwise be taken for the real thing, and one
+      // wrong parse here demotes every video to the approximate SVG path.
+      if (obj && typeof obj === 'object' && (obj.frameworkUpdates || obj.contents || obj.playerOverlays)) return obj;
     } catch { /* try the next script tag */ }
   }
   return null;
@@ -194,7 +198,12 @@ function sliceBalancedObject(text, start) {
 function readRenderedSvg() {
   const path = document.querySelector('.ytp-modern-heat-map, .ytp-heat-map-path');
   const d = path?.getAttribute('d');
-  const duration = document.querySelector('video')?.duration;
+  // During an ad the <video> is the ad, and its fifteen-second duration would
+  // fold every marker into the opening seconds of the real video. Same guard
+  // and same element preference as videoDuration() in content.js.
+  const player = document.querySelector('#movie_player');
+  if (player && player.classList.contains('ad-showing')) return null;
+  const duration = (document.querySelector('#movie_player video') || document.querySelector('video'))?.duration;
   if (!d || !Number.isFinite(duration) || !duration) return null;
 
   // The path is drawn in a 1000x100 viewBox: x is position through the video, y is inverted
