@@ -17,6 +17,7 @@ const $ = (id) => document.getElementById(id);
 
 let entries = [];
 let queued = [];
+let running = [];
 let collections = [];
 let activeState = 'all';
 let activeCollection = null;
@@ -112,8 +113,18 @@ function setView(name) {
 }
 
 // ── Library + queue ──────────────────────────────────────────────────────────
+// Analyses the service worker has in flight right now (see background.js).
+// One older than the request timeout belongs to a worker that was shut down
+// mid-call and never cleared it.
+async function listRunning() {
+  try {
+    const { running: r = {} } = await chrome.storage.session.get('running');
+    return Object.values(r).filter(x => x && x.videoId && Date.now() - x.startedAt < 180000);
+  } catch { return []; }
+}
+
 async function reload() {
-  [entries, queued, collections] = await Promise.all([listLibrary(), listQueue(), listCollections()]);
+  [entries, queued, collections, running] = await Promise.all([listLibrary(), listQueue(), listCollections(), listRunning()]);
   render();
   await paintStorage();
   // The folder offer depends on how many entries exist, which this just changed
@@ -131,10 +142,16 @@ function matches(e, q) {
 // so they sort together by recency and the state chips filter rather than split.
 function allItems() {
   const summarizedIds = new Set(entries.map(e => e.videoId));
+  const queuedIds = new Set(queued.map(e => e.videoId));
+  const runningIds = new Set(running.map(r => r.videoId));
   return [
-    ...entries.map(e => ({ ...e, summarized: true, when: e.savedAt })),
+    ...entries.map(e => ({ ...e, summarized: true, running: runningIds.has(e.videoId), when: e.savedAt })),
     ...queued.filter(e => !summarizedIds.has(e.videoId))
-             .map(e => ({ ...e, summarized: false, when: e.addedAt })),
+             .map(e => ({ ...e, summarized: false, running: runningIds.has(e.videoId), when: e.addedAt })),
+    // A run started from a tab's panel: not saved, not summarized yet, but
+    // happening — shown so the popup never says "No summaries yet" over it.
+    ...running.filter(r => !summarizedIds.has(r.videoId) && !queuedIds.has(r.videoId))
+              .map(r => ({ ...r, summarized: false, running: true, transient: true, when: r.startedAt })),
   ].sort((a, b) => b.when - a.when);
 }
 
@@ -177,6 +194,7 @@ function setState(name) {
 function buildRow(entry, summarized) {
   const li = el('li', 'row' + (summarized ? '' : ' is-queued'));
   if (selected.has(entry.videoId)) li.classList.add('is-selected');
+  if (entry.running) li.classList.add('is-running');
 
   const box = el('button', 'row-check');
   box.type = 'button';
@@ -210,16 +228,20 @@ function buildRow(entry, summarized) {
   meta.appendChild(el('span', 'row-ch', entry.channel || 'Unknown channel'));
   const sep = el('span', 'sep'); sep.setAttribute('aria-hidden', 'true');
   meta.appendChild(sep);
-  meta.appendChild(el('span', 'mono', relativeTime(summarized ? entry.savedAt : entry.addedAt)));
+  meta.appendChild(el('span', 'mono', relativeTime(summarized ? entry.savedAt : (entry.addedAt || entry.startedAt))));
   main.appendChild(meta);
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   const bits = [];
   if (entry.summary) bits.push('Summary');
   if (entry.chapters?.length) bits.push(plural(entry.chapters.length, 'chapter'));
   if (entry.clips?.length) bits.push(plural(entry.clips.length, 'clip'));
-  main.appendChild(el('p', 'row-pts', bits.length ? bits.join(' · ') : 'Not summarized'));
+  main.appendChild(el('p', 'row-pts', bits.length ? bits.join(' · ') : (entry.running ? 'Summarizing…' : 'Not summarized')));
 
-  li.append(box, thumb, main, del);
+  // A run in flight is neither selectable nor removable: there is nothing
+  // saved to act on yet. The box stays as a spacer so the columns line up.
+  if (entry.transient) { box.disabled = true; box.style.visibility = 'hidden'; }
+  li.append(box, thumb, main);
+  if (!entry.transient) li.appendChild(del);
 
   const open = () => {
     if (summarized) return openDetail(entry);
@@ -1118,3 +1140,18 @@ async function init() {
 }
 
 init();
+
+// Runs finishing in a tab or the worker change the library, the queue and the
+// running set while this is open; the list follows without a reopen. Mid-batch
+// the rows refresh too, but the progress label is the batch's own.
+let reloadTimer = null;
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.account && changes.account.newValue) {
+    account = changes.account.newValue;
+    paintPlan();
+  }
+  const listChanged = (area === 'local' && (changes.library || changes.queue)) || (area === 'session' && changes.running);
+  if (!listChanged) return;
+  clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(() => { reload().catch(() => {}); }, 150);
+});

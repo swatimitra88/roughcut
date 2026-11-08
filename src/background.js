@@ -32,7 +32,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
 async function handleMessage(msg) {
   switch (msg.type) {
-    case 'ANALYZE':            return api.analyze(msg.videoId, { durationSec: msg.durationSec, hotspots: msg.hotspots });
+    case 'ANALYZE':            return analyzeTracked(msg.videoId, { durationSec: msg.durationSec, hotspots: msg.hotspots }, msg.entry);
     // The popup's batch action. No player is open, so the server measures the
     // length itself and settles the credit afterwards.
     case 'SUMMARIZE_WITH_URL': return summarizeQueued(msg.videoId, msg.entry);
@@ -50,11 +50,44 @@ async function handleMessage(msg) {
   }
 }
 
+// Analyses in flight, for the popup. A run started from a tab's panel was
+// visible nowhere but that tab, so the popup opened mid-run said "No summaries
+// yet" over two that were being made. Session storage empties with the
+// browser; each entry is stamped so one a shut-down worker never cleared is
+// ignored. Writes are queued, since two runs can start or finish together.
+const RUNNING_KEY = 'running';
+let runningWrites = Promise.resolve();
+function markRunning(videoId, entry, on) {
+  runningWrites = runningWrites.then(async () => {
+    const { [RUNNING_KEY]: running = {} } = await chrome.storage.session.get(RUNNING_KEY);
+    if (on) {
+      running[videoId] = {
+        videoId, startedAt: Date.now(),
+        title: entry?.title || '', channel: entry?.channel || '',
+        thumbnail: entry?.thumbnail || '', url: entry?.url || `https://www.youtube.com/watch?v=${videoId}`,
+      };
+    } else {
+      delete running[videoId];
+    }
+    await chrome.storage.session.set({ [RUNNING_KEY]: running });
+  }).catch(() => { /* the indicator is a courtesy; the analysis does not depend on it */ });
+  return runningWrites;
+}
+
+async function analyzeTracked(videoId, opts, entry) {
+  await markRunning(videoId, entry, true);
+  try {
+    return await api.analyze(videoId, opts);
+  } finally {
+    await markRunning(videoId, null, false);
+  }
+}
+
 // The popup often closes while a batch is running, and the reply then lands in
 // a context that no longer exists. The credit is spent either way, so the
 // result is written here, where nothing can go away mid-request.
 async function summarizeQueued(videoId, entry) {
-  const res = await api.analyze(videoId);
+  const res = await analyzeTracked(videoId, {}, entry);
   if (res?.error || !res?.summary) return res;
   try {
     await updateLibraryEntry(entry && entry.videoId ? entry : { videoId }, {

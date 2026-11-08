@@ -14,7 +14,9 @@ const CAPACITY_STATUSES = new Set([429, 503, 404]);
 // Video analysis of a 30-minute file takes most of a minute. Past this the
 // request is treated as lost and refunded rather than left hanging.
 const GEMINI_TIMEOUT_MS = 120000;
-const CACHE_VERSION = 'v3';
+// v4: analyses cached under v3 carry prices from a formula that read Gemini's
+// unitemised VIDEO token count as frames and charged 2 for six-minute videos.
+const CACHE_VERSION = 'v4';
 
 // Credits are the unit people buy. One credit covers a video up to 15
 // minutes; anything longer costs two. Free users get a few each month.
@@ -49,12 +51,13 @@ const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 // video, including a visual editing tutorial, for 42% of the input tokens.
 const VIDEO_FPS = 0.2;
 
-// Gemini bills audio at a fixed rate per second, so the audio token count in
-// the response is the length of video it actually watched. That, not the
-// length the extension claims, decides how many credits a video costs.
-const AUDIO_TOKENS_PER_SEC = 25;
-// Frames at low media resolution; used when a response itemises no audio.
-const TOKENS_PER_FRAME = 66;
+// Gemini bills audio at a fixed 32 tokens per second, so an audio token count
+// is the length of video it watched, to the second (checked against five
+// videos of known length). That, not the length the extension claims, decides
+// how many credits a video costs. countTokens still itemises audio; the
+// generateContent reply from Gemini 3.7 Flash no longer does — it folds audio
+// into VIDEO — so the length is measured up front, see measureDuration().
+const AUDIO_TOKENS_PER_SEC = 32;
 
 // Gemini Flash list prices, USD per million tokens, for the cost dashboard.
 const priceOn = (day) => (day < '2027-01-01' ? { in: 0.75, out: 3.75 } : { in: 1.5, out: 7.5 });
@@ -478,10 +481,28 @@ const chargeStatus = (code) =>
 
 // Length of video Gemini actually watched, from its own token counts. Audio
 // is billed at a fixed rate per second; frames at a fixed rate per frame.
-function watchedSeconds(meter, fps = VIDEO_FPS) {
-  if (!meter) return null;
-  if (meter.audioTokens) return meter.audioTokens / AUDIO_TOKENS_PER_SEC;
-  if (meter.videoTokens && fps) return meter.videoTokens / (TOKENS_PER_FRAME * fps);
+// Length Gemini reports having watched, from a reply's own usage report. Only
+// an itemised audio count is trusted: a VIDEO count with no AUDIO line beside
+// it has audio folded in at an undocumented rate, and reading it as frames
+// priced a six-minute video as seventeen. Replies without it give no length.
+function watchedSeconds(meter) {
+  if (!meter || !meter.audioTokens) return null;
+  return meter.audioTokens / AUDIO_TOKENS_PER_SEC;
+}
+
+// The length a video is priced on, measured by us before anything is charged.
+// countTokens is free, takes under a second, and itemises audio, so its count
+// is the stretch Gemini will watch (capped at MAX_VIDEO_SECONDS). null when
+// it cannot be measured; the caller then falls back to the client's figure.
+async function measureDuration(env, videoId) {
+  try {
+    const r = await countVideoTokens(videoId, MAX_VIDEO_SECONDS, env.GEMINI_API_KEY, VIDEO_FPS, MODEL);
+    const audio = (r.byModality || []).find(d => d && d.modality === 'AUDIO');
+    if (audio && audio.tokenCount > 0) return audio.tokenCount / AUDIO_TOKENS_PER_SEC;
+    console.error('duration unmeasured', videoId, JSON.stringify(r.byModality || r.error || null));
+  } catch (err) {
+    console.error('duration unmeasured', videoId, err && err.message);
+  }
   return null;
 }
 
@@ -506,18 +527,23 @@ async function handleAnalyze(body, env, ctx, origin, who) {
   const inflightKey = `inflight:${cacheKey}`;
   const failKey = `fail:${cacheKey}`;
 
-  const [cached, owned, failed] = await Promise.all([
+  const [cached, ownedNow, failed] = await Promise.all([
     env.CACHE.get(cacheKey, 'json'),
     ownership(env, who, videoId),
     env.CACHE.get(failKey),
   ]);
+  let owned = ownedNow;
 
   // A video someone already paid for costs nothing to reopen.
   if (owned === 'owned' && cached) {
     ctx.waitUntil(bumpHit(env).catch(e => console.error('hit counter failed', e && e.message)));
     return json({ ...cached, fromCache: true, charged: 0, account: await chargedAccount(env, who, null) }, 200, origin, env);
   }
-  if (owned === 'pending') return joinPending(env, who, cacheKey, origin);
+  if (owned === 'pending') {
+    const joined = await joinPending(env, who, videoId, cacheKey, origin);
+    if (joined !== 'gone') return joined;
+    owned = null;
+  }
   if (failed && !cached) {
     return json({ error: failed, charged: 0, account: await chargedAccount(env, who, null) }, 502, origin, env);
   }
@@ -525,10 +551,19 @@ async function handleAnalyze(body, env, ctx, origin, who) {
   // A cached video still costs credits: the price is per video, whether or
   // not someone else happened to open it first.
   const reqId = crypto.randomUUID();
+  // The price rests on a length we measure, never one the client sent: the
+  // client's figure paints the cost line and stands in only when measuring
+  // fails. Skipped when the cache already holds a measured price.
+  const measuredSec = cached && cached.credits ? null : await measureDuration(env, videoId);
   let c = null;
   if (owned !== 'owned') {
-    if (!await claim(env, who, videoId)) return joinPending(env, who, cacheKey, origin);
-    const needed = cached && cached.credits ? cached.credits : creditsFor(hintSec);
+    if (!await claim(env, who, videoId)) {
+      const joined = await joinPending(env, who, videoId, cacheKey, origin);
+      if (joined !== 'gone') return joined;
+      // The request we waited on let go without an answer; take the claim.
+      if (!await claim(env, who, videoId)) return json({ error: 'IN_PROGRESS', charged: 0 }, 503, origin, env, { 'Retry-After': '20' });
+    }
+    const needed = cached && cached.credits ? cached.credits : creditsFor(measuredSec ?? hintSec);
     try {
       c = await charge(env, who, needed, reqId, { video: videoId });
     } catch (err) {
@@ -546,7 +581,7 @@ async function handleAnalyze(body, env, ctx, origin, who) {
   let outcome;
   try {
     outcome = await produce(env, ctx, {
-      videoId, cacheKey, inflightKey, failKey, spans, hintSec, cached,
+      videoId, cacheKey, inflightKey, failKey, spans, hintSec, cached, measuredSec,
       pool: c ? c.source : (who.customer ? 'paid' : 'free'),
     });
   } catch (err) {
@@ -614,7 +649,7 @@ async function produce(env, ctx, o) {
     const meter = { in: 0, out: 0 };
     let result;
     try {
-      result = await callGemini(`https://www.youtube.com/watch?v=${o.videoId}`, env.GEMINI_API_KEY, hotspotLine(o.spans), o.spans, meter);
+      result = await callGemini(`https://www.youtube.com/watch?v=${o.videoId}`, env.GEMINI_API_KEY, hotspotLine(o.spans), o.spans, meter, VIDEO_FPS, null, o.measuredSec);
     } catch (err) {
       if (err.billed) {
         ctx.waitUntil(recordTokens(env, day, meter).catch(() => {}));
@@ -626,9 +661,10 @@ async function produce(env, ctx, o) {
     }
     ctx.waitUntil(recordTokens(env, day, meter).catch(e => console.error('token record failed', e && e.message)));
 
-    // A price is only stored when it came from Gemini's own count. A length
-    // the extension reported is never shared with the next viewer.
-    const seconds = watchedSeconds(meter);
+    // A price is only stored when it came from our measurement or Gemini's
+    // own count. A length the extension reported is never shared with the
+    // next viewer.
+    const seconds = o.measuredSec || watchedSeconds(meter);
     const stored = {
       ...result,
       durationSec: seconds ? Math.round(seconds) : (o.hintSec ? Math.round(o.hintSec) : null),
@@ -647,11 +683,23 @@ async function produce(env, ctx, o) {
   }
 }
 
-// Another request from the same person is already paying for this video.
-async function joinPending(env, who, cacheKey, origin) {
-  const settled = await waitForCache(env, cacheKey);
-  if (settled) {
-    return json({ ...settled, fromCache: true, charged: 0, account: await chargedAccount(env, who, null) }, 200, origin, env);
+// Another request from the same person is already paying for this video:
+// wait for its answer rather than pay again. If that request lets go of the
+// claim without answering — refused for credits, failed, refunded — nothing
+// is coming, and 'gone' tells the caller to take the claim itself instead of
+// leaving the person watching a spinner for a run that ended seconds ago.
+async function joinPending(env, who, videoId, cacheKey, origin) {
+  const deadline = Date.now() + WAIT_TOTAL_MS;
+  while (Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, WAIT_STEP_MS));
+    const settled = await env.CACHE.get(cacheKey, 'json');
+    if (settled) {
+      return json({ ...settled, fromCache: true, charged: 0, account: await chargedAccount(env, who, null) }, 200, origin, env);
+    }
+    // The claim lives in D1, which is strongly consistent where the cache is
+    // not: no row at all means it was dropped. A finished row ('owned') means
+    // the answer is written and the cache is catching up, so keep waiting.
+    if (await ownership(env, who, videoId) === null) return 'gone';
   }
   return json({ error: 'IN_PROGRESS', charged: 0 }, 503, origin, env, { 'Retry-After': '20' });
 }
@@ -1038,7 +1086,7 @@ async function callGeminiText(prompt, apiKey, meter = null) {
   try { return JSON.parse(raw); } catch { throw upstreamError('BAD_JSON', true); }
 }
 
-async function callGemini(videoUrl, apiKey, extra, spans = [], meter = null, fps = VIDEO_FPS, model = null) {
+async function callGemini(videoUrl, apiKey, extra, spans = [], meter = null, fps = VIDEO_FPS, model = null, knownSec = null) {
   // An explicit model is for measurement and must not silently switch.
   const chain = model ? [model] : MODEL_CHAIN;
   const body = JSON.stringify({
@@ -1103,7 +1151,7 @@ async function callGemini(videoUrl, apiKey, extra, spans = [], meter = null, fps
   } catch {
     throw upstreamError('BAD_JSON', true);
   }
-  return shapeAnalysis(parsed, spans, watchedSeconds(meter, fps));
+  return shapeAnalysis(parsed, spans, knownSec || watchedSeconds(meter));
 }
 
 // Only the summary is mandatory: a video can honestly have no clip-worthy
@@ -1239,8 +1287,11 @@ async function handleAdmin(request, env, url) {
       const v = url.searchParams.get('v') || '';
       const end = Math.min(MAX_VIDEO_SECONDS, Math.max(1, Number(url.searchParams.get('end')) || MAX_VIDEO_SECONDS));
       if (!VIDEO_ID_RE.test(v)) return new Response('bad v', { status: 400 });
-      return jsonRes({ videoId: v, endSec: end, ...(await countVideoTokens(v, end, env.GEMINI_API_KEY,
-        Number(url.searchParams.get('fps')) || null, pickModel(url.searchParams.get('model')) || MODEL)) });
+      const counted = await countVideoTokens(v, end, env.GEMINI_API_KEY,
+        Number(url.searchParams.get('fps')) || null, pickModel(url.searchParams.get('model')) || MODEL);
+      const audio = (counted.byModality || []).find(d => d && d.modality === 'AUDIO');
+      const sec = audio ? audio.tokenCount / AUDIO_TOKENS_PER_SEC : null;
+      return jsonRes({ videoId: v, endSec: end, ...counted, durationSec: sec && Math.round(sec), credits: sec && creditsFor(sec) });
     }
   }
   return new Response('Not found', { status: 404 });
@@ -1334,7 +1385,7 @@ async function statsJson(env) {
 async function countVideoTokens(videoId, endSec, apiKey, fps, model) {
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:countTokens?key=${apiKey}`,
-    { method: 'POST', headers: { 'content-type': 'application/json' },
+    { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15000),
       body: JSON.stringify({ generateContentRequest: {
         model: `models/${model}`,
         contents: [{ parts: [

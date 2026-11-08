@@ -308,6 +308,19 @@ With the published ID allowlisted and the Worker deployed:
 
 ## Operations once people are paying
 
+**What a video costs.** The price is decided by the server from Gemini's free
+`countTokens` call, which itemises audio at 32 tokens per second — the client's
+duration is only a hint for the cost line. To see what the server will charge
+for a video before anyone pays:
+
+```bash
+curl -s "https://roughcut-api.roughcut-aria.workers.dev/admin/count?k=$ADMIN_TOKEN&v=<VIDEO_ID>"
+```
+
+`durationSec` and `credits` in the reply are what a customer is charged. If
+`byModality` ever stops listing `AUDIO`, pricing silently falls back to the
+client's figure — treat that as an incident.
+
 **Backup.** `links` is the only record of which Google account owns which Dodo
 customer; lose it and every paying customer is locked out with their credits
 intact at Dodo. From `worker/`:

@@ -1264,6 +1264,15 @@ ol, ul { list-style: none; }
 /* Row meta reads as words now, so it is no longer monospaced. */
 .row-pts { font-size: 11px; color: var(--yts-text-faint); margin-top: 2px; }
 .row.is-queued .row-pts { color: var(--yts-text-dim); font-style: normal; }
+/* An analysis in flight: the dot breathes so a 40-second wait reads as working. */
+.row.is-running .row-pts { color: var(--yts-em-300); }
+.row.is-running .row-pts::before {
+  content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  background: currentColor; margin-right: 6px; vertical-align: 1px;
+  animation: yts-breathe 1.2s ease-in-out infinite;
+}
+@keyframes yts-breathe { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .row.is-running .row-pts::before { animation: none; } }
 
 /* ═══ MARKDOWN FOLDER ══════════════════════════════════════════════════════ */
 #vault-row {

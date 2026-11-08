@@ -652,17 +652,29 @@ async function runAnalysis(focus = 'summary') {
 
   // Long videos take most of a minute; past that a quiet skeleton reads as a
   // hang, so the label says what is happening.
+  let joining = false;
   const stall = setTimeout(() => {
-    if (getVideoId() === meta.videoId) setText('yt-sum-loading-label', 'Still reading — long videos take about a minute');
+    if (!joining && getVideoId() === meta.videoId) setText('yt-sum-loading-label', 'Still reading — long videos take about a minute');
   }, 40000);
 
   try {
-    const res = await chrome.runtime.sendMessage({
-      type: 'ANALYZE',
-      videoId: meta.videoId,
-      durationSec: videoDuration(),
-      hotspots: await collectHotspots(),
-    });
+    // The server waits half a minute on a run of this video started elsewhere
+    // (another tab, the popup's queue) before answering IN_PROGRESS. Long
+    // videos take longer than that, so one more wait is taken here, with the
+    // label saying why, before the person is asked to try again themselves.
+    let res;
+    for (let attempt = 0; ; attempt++) {
+      res = await chrome.runtime.sendMessage({
+        type: 'ANALYZE',
+        videoId: meta.videoId,
+        durationSec: videoDuration(),
+        hotspots: await collectHotspots(),
+        entry: meta,
+      });
+      if (res?.error !== 'IN_PROGRESS' || attempt >= 1 || getVideoId() !== meta.videoId) break;
+      joining = true;
+      setText('yt-sum-loading-label', 'Already started elsewhere — waiting for it');
+    }
 
     // After a navigation the panel belongs to another video; only its cost
     // line still needs the balance this call may have changed.
@@ -1482,6 +1494,29 @@ if (!alreadyRunning()) {
   document.addEventListener('yt-navigate-finish', onNavigate);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && chrome.runtime?.id && document.getElementById(SIDEBAR_ID)) refreshAccount();
+  });
+  // A summary of this video made elsewhere — the popup's queue, or another
+  // tab — lands in the library, not in this panel. Paint it the moment it
+  // does, and refresh the cost line that run just changed.
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' || !chrome.runtime?.id || !document.getElementById(SIDEBAR_ID)) return;
+    // The queue entry goes a beat after the summary arrives, so "Saved" is
+    // refreshed on its own change rather than once alongside the summary.
+    if (changes.queue) refreshSaveState();
+    if (!changes.library) return;
+    const videoId = getVideoId();
+    if (!videoId || analyzing.has(videoId)) return;
+    const now = changes.library.newValue?.[videoId], before = changes.library.oldValue?.[videoId];
+    if (!now || now.savedAt === before?.savedAt) return;
+    // Someone who opened the plans on purpose keeps them; the result is there
+    // when they return. A paywall raised by a refusal is replaced — the video
+    // they were refused now exists.
+    const up = document.getElementById('yt-sum-upgrade');
+    if (up && !up.hidden && paywall.kind === 'MORE') return;
+    restoreFromLibrary();
+    refreshSaveState();
+    lastAccountRefresh = 0;
+    refreshAccount();
   });
   init();
 }
