@@ -1,4 +1,4 @@
-import { saveToLibrary, getFromLibrary, updateLibraryEntry } from './lib/library.js';
+import { saveToLibrary, getFromLibrary } from './lib/library.js';
 import { addToQueue, isQueued, removeFromQueue } from './lib/collections.js';
 import { PLANS, creditsFor } from './lib/api.js';
 
@@ -578,7 +578,9 @@ function applyAccount(acct) {
 // A payment lands by webhook some seconds after checkout, and the visibility
 // refresh above is throttled and never fires if checkout opened in another
 // window. So after a plan or Manage opens, the paywall polls for it.
-const CONFIRM_EVERY_MS = 3000;
+// 12 a minute: the edge allows 30 per network, and a second tab or the popup
+// confirming at the same time must not push either into "Too many requests".
+const CONFIRM_EVERY_MS = 5000;
 const CONFIRM_FOR_MS = 120000;
 let confirmTimer = null;
 let confirmUntil = 0;
@@ -684,11 +686,8 @@ async function runAnalysis(focus = 'summary') {
       return showError(res);
     }
 
-    // Saved before the navigation check: the credit is spent either way, so
-    // the result belongs in the library even if the user has moved on.
-    await updateLibraryEntry(meta, {
-      summary: res.summary, chapters: res.chapters || [], clips: res.clips || [], model: res.model,
-    });
+    // The service worker has already put the result in the library — it
+    // outlives this tab, so a tab closed mid-run still keeps what was paid for.
     if (getVideoId() !== meta.videoId) return paintCost();
 
     lastSummary = res.summary;
@@ -931,15 +930,17 @@ const ERROR_TEXT = {
   BILLING_UNAVAILABLE: 'Checkout is down. Try again shortly.',
   NETWORK: 'No connection. Check your internet.',
   UPSTREAM_FAILED: 'No response. Try again.',
-  TRUNCATED_RESPONSE: 'Answer cut off. Try again.',
-  BAD_SHAPE: 'Unreadable answer. Try again.',
-  BAD_JSON: 'Unreadable answer. Try again.',
+  // These four are remembered by the server for six hours, so "try again"
+  // right away would only repeat the same message.
+  TRUNCATED_RESPONSE: "Couldn't read this video. Try again in a few hours.",
+  BAD_SHAPE: "Couldn't read this video. Try again in a few hours.",
+  BAD_JSON: "Couldn't read this video. Try again in a few hours.",
   MODEL_DECLINED: 'The AI declined this video. Try in a few hours.',
   TOO_MANY_VIDEOS: 'Up to 12 videos at once.',
   IN_PROGRESS: 'Already running. Try again shortly.',
   CAPACITY: 'Busy right now. Try again shortly.',
   NEED_TWO_VIDEOS: 'Select two summarized videos.',
-  EMPTY_RESPONSE: 'Empty answer. Try again.',
+  EMPTY_RESPONSE: "Couldn't read this video. Try again in a few hours.",
   NO_VIDEO: "Can't find the video. Reload the page.",
   SIGNIN_UNAVAILABLE: "Sign-in isn't available right now.",
   SIGNIN_CANCELLED: 'Sign-in was cancelled.',
@@ -1500,6 +1501,10 @@ if (!alreadyRunning()) {
   // does, and refresh the cost line that run just changed.
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !chrome.runtime?.id || !document.getElementById(SIDEBAR_ID)) return;
+    // Every reply from the server rewrites the stored balance, whichever tab
+    // or popup asked. Without this, a tab showed "3 of 3 free" after the popup
+    // had spent two, and a paywall stayed up after a refund made a video free.
+    if (changes.account?.newValue) applyAccount(changes.account.newValue);
     // The queue entry goes a beat after the summary arrives, so "Saved" is
     // refreshed on its own change rather than once alongside the summary.
     if (changes.queue) refreshSaveState();
@@ -1515,8 +1520,6 @@ if (!alreadyRunning()) {
     if (up && !up.hidden && paywall.kind === 'MORE') return;
     restoreFromLibrary();
     refreshSaveState();
-    lastAccountRefresh = 0;
-    refreshAccount();
   });
   init();
 }

@@ -420,11 +420,13 @@ function renderSelectBar() {
   // reads as a hang.
   comb.textContent = combineRunning ? 'Combining…' : (done >= 2 ? `Combine ${done}` : 'Combine');
 
+  // The price note wins while there is something to summarize: that is the
+  // button about to spend credits. The combine hint can wait one click.
   $('select-note').textContent =
     batchNote ? batchNote
     : done > MAX_COMBINE ? `Max ${MAX_COMBINE} to combine`
-    : done < 2 && pending ? 'Combine needs 2 summaries'
-    : pending ? 'Over 15 min counts as 2' : '';
+    : pending ? 'Over 15 min counts as 2'
+    : done === 1 ? 'Combine needs 2 summaries' : '';
 }
 
 // A video is paid wholly from the free or wholly from the paid balance, never

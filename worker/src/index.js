@@ -303,8 +303,9 @@ async function charge(env, who, n, reqId, meta) {
   if (!who.customer) return { error: 'LIMIT_REACHED' };
 
   const r = await dodo.debit(env, who.customer, n, `debit:${reqId}`, meta);
+  const at = Date.now();
   if (r.ok) {
-    if (r.balance !== null) await rememberBalance(env, who.customer, r.balance).catch(() => {});
+    if (r.balance !== null) await rememberBalance(env, who.customer, r.balance, at).catch(() => {});
     return { source: 'paid', n, balance: r.balance };
   }
   return { error: r.reason === 'insufficient' ? 'NO_CREDITS' : 'BILLING_UNAVAILABLE' };
@@ -358,12 +359,16 @@ async function settle(env, who, c, actual, reqId) {
   }
 }
 
-async function rememberBalance(env, customer, n) {
+// `at` is when Dodo reported the figure. Two overlapping runs each debit and
+// each store what Dodo said; the one whose write lands last may hold the
+// older, higher figure, so it only replaces a figure that is no newer.
+async function rememberBalance(env, customer, n, at = Date.now()) {
   if (!customer || !Number.isFinite(n)) return;
   await env.DB.prepare(
     `INSERT INTO balances (customer_id, balance, updated_at) VALUES (?1, ?2, ?3)
-     ON CONFLICT(customer_id) DO UPDATE SET balance = ?2, updated_at = ?3`
-  ).bind(customer, n, Date.now()).run();
+     ON CONFLICT(customer_id) DO UPDATE SET balance = ?2, updated_at = ?3
+     WHERE balances.updated_at <= ?3`
+  ).bind(customer, n, at).run();
 }
 
 // Served from our own copy when it is under a minute old. A stale figure
@@ -542,6 +547,8 @@ async function handleAnalyze(body, env, ctx, origin, who) {
   if (owned === 'pending') {
     const joined = await joinPending(env, who, videoId, cacheKey, origin);
     if (joined !== 'gone') return joined;
+    const failedSince = await env.CACHE.get(failKey);
+    if (failedSince) return json({ error: failedSince, charged: 0, account: await chargedAccount(env, who, null) }, 502, origin, env);
     owned = null;
   }
   if (failed && !cached) {
@@ -560,7 +567,11 @@ async function handleAnalyze(body, env, ctx, origin, who) {
     if (!await claim(env, who, videoId)) {
       const joined = await joinPending(env, who, videoId, cacheKey, origin);
       if (joined !== 'gone') return joined;
-      // The request we waited on let go without an answer; take the claim.
+      // The request we waited on let go without an answer. If Gemini failed
+      // it in a way that is remembered, that is this request's answer too;
+      // otherwise take the claim and run it.
+      const failedSince = await env.CACHE.get(failKey);
+      if (failedSince) return json({ error: failedSince, charged: 0, account: await chargedAccount(env, who, null) }, 502, origin, env);
       if (!await claim(env, who, videoId)) return json({ error: 'IN_PROGRESS', charged: 0 }, 503, origin, env, { 'Retry-After': '20' });
     }
     const needed = cached && cached.credits ? cached.credits : creditsFor(measuredSec ?? hintSec);

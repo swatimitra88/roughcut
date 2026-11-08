@@ -74,12 +74,45 @@ function markRunning(videoId, entry, on) {
   return runningWrites;
 }
 
+// Every result is written to the library here, before the reply goes out:
+// this context outlives the tab or popup that asked, so a tab closed mid-run
+// still keeps what was paid for. Writes are queued — the library is one
+// stored object, and two runs finishing together each read it, add their
+// video and write it back, so unqueued the second write erased the first.
+let libraryWrites = Promise.resolve();
+function keepResult(videoId, entry, res) {
+  libraryWrites = libraryWrites.then(() => updateLibraryEntry(entry && entry.videoId ? entry : { videoId }, {
+    summary: res.summary, chapters: res.chapters || [], clips: res.clips || [], model: res.model,
+  })).catch(err => console.error('library write failed', videoId, err && err.message));
+  return libraryWrites;
+}
+
+let inFlight = 0;
+let overlapped = false;
+
 async function analyzeTracked(videoId, opts, entry) {
   await markRunning(videoId, entry, true);
+  if (++inFlight > 1) overlapped = true;
+  // An extension API call resets the worker's idle timer; a long video's
+  // request runs past the 30 seconds Chrome otherwise allows an idle worker.
+  const keepAlive = setInterval(() => chrome.runtime.getPlatformInfo().catch(() => {}), 20000);
+  let res;
   try {
-    return await api.analyze(videoId, opts);
+    res = await api.analyze(videoId, opts);
+    if (res && !res.error && res.summary) await keepResult(videoId, entry, res);
+    return res;
   } finally {
+    clearInterval(keepAlive);
     await markRunning(videoId, null, false);
+    // A paid balance in a reply is the figure at the moment of that debit, so
+    // when runs overlap the reply that lands last can carry the older, higher
+    // one; a refund is not reported at all. Re-read the balance once the last
+    // of them is done.
+    if (--inFlight === 0) {
+      const settle = overlapped || Boolean(res && res.error);
+      overlapped = false;
+      if (settle && res && res.account && res.account.linked) api.refreshAccount().catch(() => {});
+    }
   }
 }
 
@@ -89,14 +122,7 @@ async function analyzeTracked(videoId, opts, entry) {
 async function summarizeQueued(videoId, entry) {
   const res = await analyzeTracked(videoId, {}, entry);
   if (res?.error || !res?.summary) return res;
-  try {
-    await updateLibraryEntry(entry && entry.videoId ? entry : { videoId }, {
-      summary: res.summary, chapters: res.chapters || [], clips: res.clips || [], model: res.model,
-    });
-    await removeFromQueue(videoId);
-  } catch (err) {
-    console.error('library write failed', videoId, err && err.message);
-  }
+  await removeFromQueue(videoId).catch(err => console.error('queue update failed', videoId, err && err.message));
   return res;
 }
 
