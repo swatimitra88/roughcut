@@ -21,7 +21,11 @@ const CACHE_VERSION = 'v4';
 // Credits are the unit people buy. One credit covers a video up to 15
 // minutes; anything longer costs two. Free users get a few each month.
 const FREE_CREDITS = 3;
-const IP_CREDITS = FREE_CREDITS * 6;
+// One network (an IPv4 address or an IPv6 /64) shares this many free credits a
+// month. It stops one person reinstalling for fresh credits, but mobile
+// carriers and offices put many real people behind one address, so it is sized
+// for about 20 people. DAILY_CALL_CAP is the spend backstop, not this.
+const IP_CREDITS = FREE_CREDITS * 20;
 const LONG_VIDEO_SECONDS = 900;
 const creditsFor = (sec) => (Number.isFinite(sec) && sec > LONG_VIDEO_SECONDS ? 2 : 1);
 
