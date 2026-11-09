@@ -23,8 +23,8 @@ Roughcut adds a panel to every YouTube video you watch. One click and you get:
 
 Everything is read from the video itself by an AI model, so it works on videos
 with no description, no chapters and no transcript. Roughcut reads every minute
-of a video up to 3 hours long. For longer videos it reads the first 3 hours, and
-the button tells you so before you spend any credits.
+of a video up to 3 hours long. For a longer video it reads the first 3 hours, and
+the Summarize button says "first 3h" before you pay.
 
 Your library lives in your browser. Every summary you've made is a click away in
 the popup: search it, group videos into collections, save videos to summarize
