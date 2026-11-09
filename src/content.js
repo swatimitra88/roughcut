@@ -489,7 +489,13 @@ function creditWord(n) {
   return `${n} credit${n === 1 ? '' : 's'}`;
 }
 
-// 2h 26m, 45m, 9m: the length as the receipt line states it.
+// The length exactly as YouTube's own clock shows it: 18:40, 2:26:40.
+function clockLabel(sec) {
+  const t = Math.floor(sec), h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+
+// 3h, 4h 17m: a rounded length for sentences, like the over-3-hours note.
 function lengthLabel(sec) {
   // Rounded down, as YouTube's own clock reads: 2:26:40 is 2h 26m.
   const m = Math.floor(sec / 60);
@@ -536,7 +542,7 @@ async function paintCost() {
   const run = document.createElement('span');
   run.className = 'yt-sum-usage-run';
   if (duration === null) run.append('1 credit per 30 min');
-  else run.append(lengthLabel(duration), ' video');
+  else run.append(clockLabel(duration), ' video');
   cost.append(run);
 
   const left = document.createElement('span');
