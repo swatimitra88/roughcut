@@ -29,7 +29,7 @@ const CACHE_VERSION = 'v5';
 // use per network: that cap mostly refused real people sharing an office or a
 // mobile carrier's address. The edge throttle bounds floods and DAILY_CALL_CAP
 // bounds spend.
-const FREE_CREDITS = 3;
+const FREE_CREDITS = 5;
 const SEGMENT_SECONDS = 1800;
 const PRICE_GRACE_SECONDS = 60;
 const MAX_VIDEO_SECONDS = 3 * 3600;

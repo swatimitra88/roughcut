@@ -7,7 +7,7 @@ before a release and look at `out/`.
 ```bash
 npm install                      # puppeteer-core is a devDependency
 npx @puppeteer/browsers install chrome@stable --path tools/e2e/browsers
-node tools/e2e/flows.js          # ~5 min, spends the signed-in account's 3 free credits once
+node tools/e2e/flows.js          # ~5 min, spends some of the signed-in account's 5 free credits
 node tools/e2e/recapture.js      # paywall + restored-from-library states, free
 node tools/e2e/seektest.js       # jump-to accuracy on a playable video, free
 ```
@@ -21,7 +21,7 @@ sign in by hand once: from the repo root, start Chrome for Testing yourself
 press Summarize and finish the Google sign-in. `profile/` persists between runs,
 so that session (60 days) is reused.
 
-The three free credits belong to the Google account, not to the profile.
+The five free credits belong to the Google account, not to the profile.
 Deleting `profile/` signs you out; it does not give you fresh credits. To start
 as a brand-new user, sign in with a different Google account of your own.
 

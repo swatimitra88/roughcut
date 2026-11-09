@@ -448,7 +448,7 @@ function renderSelectBar() {
     batchNote ? batchNote
     : blocked && (pending || done >= 2) ? NO_SIGNIN_TEXT
     : done > MAX_COMBINE ? `Max ${MAX_COMBINE} to combine`
-    : pending ? (signedIn ? '1 credit per 30 min of video' : '3 free credits a month with Google · 1 per 30 min of video')
+    : pending ? (signedIn ? '1 credit per 30 min of video' : `${FREE_CREDITS} free credits a month with Google · 1 per 30 min of video`)
     : done === 1 ? 'Combine needs 2 summaries' : '';
 }
 
@@ -999,7 +999,7 @@ function paintPlan() {
   if (!signedIn) {
     $('plan-label').textContent = 'Account';
     $('plan-name').textContent = 'Not signed in';
-    $('plan-sub').textContent = configured ? '3 free credits a month with Google' : "Sign-in isn't available in this version";
+    $('plan-sub').textContent = configured ? `${FREE_CREDITS} free credits a month with Google` : "Sign-in isn't available in this version";
     $('plan-text').title = '';
   } else {
     $('plan-label').textContent = subscribed ? 'Current plan' : 'Balance';
@@ -1071,7 +1071,7 @@ function paintPlan() {
   const fc = $('footer-credits');
   fc.textContent = '';
   if (!signedIn) {
-    fc.append(configured ? '3 free credits a month' : 'Sign-in unavailable');
+    fc.append(configured ? `${FREE_CREDITS} free credits a month` : 'Sign-in unavailable');
   } else if (shown === 0) {
     fc.append('No credits left');
   } else {
@@ -1102,14 +1102,14 @@ function paintCreditNudge(a, total) {
   let body = '';
   if (!signedIn && configured) {
     title = 'Sign in to start';
-    body = (signInMsg && signInMsg.text) || '3 free credits a month with your Google account';
+    body = (signInMsg && signInMsg.text) || `${FREE_CREDITS} free credits a month with your Google account`;
   } else if (!signedIn) {
     title = "Sign-in isn't available";
     body = 'Summaries need a Google sign-in';
   } else if (!linked && a.free === 0) {
     const back = shortDate(a.resetsOn);
     title = 'No free credits left';
-    body = back ? `Back to 3 on ${back}` : from;
+    body = back ? `Back to ${FREE_CREDITS} on ${back}` : from;
   } else if (!linked && a.free === 1) {
     title = '1 free credit left';
     body = from;

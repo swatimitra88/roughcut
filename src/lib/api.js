@@ -4,7 +4,7 @@ const INSTALL_ID_KEY = 'install_id';
 const ACCOUNT_KEY = 'account';
 const SESSION_KEY = 'session';
 
-export const FREE_CREDITS = 3;
+export const FREE_CREDITS = 5;
 export const MAX_VIDEO_SECONDS = 3 * 3600;
 const SEGMENT_SECONDS = 1800;
 const PRICE_GRACE_SECONDS = 60;

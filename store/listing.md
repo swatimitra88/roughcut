@@ -29,7 +29,7 @@ the popup — search it, group videos into collections, save videos to summarize
 later, or combine several summaries into one overview. Export anything as text or
 Markdown, or sync your whole library to a folder on your computer.
 
-Sign in with Google and get 3 free credits a month. Paid plans start at $5 a
+Sign in with Google and get 5 free credits a month. Paid plans start at $5 a
 month for 20 credits, or buy 20 once for $6 with no subscription. A video costs
 1 credit for every 30 minutes of its length, up to 3 hours, and you see the cost
 before you start. Your free credits and your plan follow your Google account
@@ -84,7 +84,7 @@ No test account is needed: any Google account works. Open any YouTube video and
 the Roughcut panel appears beside it. Press Summarize. The first time, Roughcut
 asks you to sign in with Google; it receives only your email address and Google
 account ID. Each video produces its summary, chapters and clips together. Each
-Google account gets 3 free credits a month, and a video costs 1 credit for every
+Google account gets 5 free credits a month, and a video costs 1 credit for every
 30 minutes of its length. Summarize two videos under 30 minutes, then open the toolbar popup, select
 both in the library and press Combine (one credit). That covers every feature.
 No purchase is needed to test anything.

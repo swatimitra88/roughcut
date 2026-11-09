@@ -434,7 +434,7 @@ removes every row and tombstones a hash of the uid so a still-valid session
 token cannot recreate the account. A fresh Google sign-in lifts the tombstone
 (it blocks old tokens, not the person), and tombstones expire after 60 days.
 The rows include the account's free-video count, so someone who signs in again
-in the same month starts with 3 free credits.
+in the same month starts with 5 free credits.
 
 **Spend ceiling.** `DAILY_CALL_CAP` in `wrangler.toml` is the most free Gemini
 calls the Worker will make in a day, and therefore the most the free tier can

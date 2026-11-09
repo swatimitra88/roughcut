@@ -818,7 +818,7 @@ async function paintResultNudge() {
   const back = futureDate(a.resetsOn);
   setText('yt-sum-nudge-text', a.linked
     ? 'No credits left'
-    : `No free credits left${back ? ` · back to 3 on ${back}` : ''}`);
+    : `No free credits left${back ? ` · back to ${FREE_CREDITS} on ${back}` : ''}`);
   const box = document.getElementById('yt-sum-nudge');
   if (box) box.hidden = false;
 }
@@ -887,7 +887,7 @@ function showPaywall(res) {
       title = 'Not enough credits';
       msg = shortBy(a.free);
     } else {
-      msg = back ? `You get 3 free credits again on ${back}. Or buy more below.` : 'Buy more below.';
+      msg = back ? `You get ${FREE_CREDITS} free credits again on ${back}. Or buy more below.` : 'Buy more below.';
     }
   } else if (res.error === 'NO_CREDITS') {
     const renews = a.status === 'active' ? shortDate(a.renewsAt) : null;
