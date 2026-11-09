@@ -109,6 +109,8 @@ const pickModel = (m) => (TEST_MODELS.has(m) ? m : null);
 // chapters minutes past the end of a 9-minute video.
 const ANALYSIS_PROMPT = `Watch this video and analyze it. Return one JSON object containing all of the following.
 
+Write every text field in English, whatever language the video is in.
+
 All timestamps are MM:SS text measured from the start of the video, for example "04:05" for 4 minutes 5 seconds, or H:MM:SS past the first hour, for example "1:04:05". Never go past the end of the video.
 
 SUMMARY
@@ -1214,7 +1216,7 @@ function sumMeters(meters) {
   return total;
 }
 
-const MERGE_PROMPT = (parts, totalSec) => `Below are notes on the consecutive parts of one ${Math.round(totalSec / 60)}-minute video, in order. Write one account of the whole video from them. Return one JSON object:
+const MERGE_PROMPT = (parts, totalSec) => `Below are notes on the consecutive parts of one ${Math.round(totalSec / 60)}-minute video, in order. Write one account of the whole video from them, in English. Return one JSON object:
 - takeaways: 5-8 key points across the whole video, each under 20 words, in the order the video makes them
 - fullSummary: ${parts.length > 3 ? '250-350' : '180-260'} words summarizing the whole video from start to finish, plain text
 - videoType: one of tutorial, lecture, interview, news, entertainment, other
