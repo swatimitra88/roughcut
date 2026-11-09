@@ -22,8 +22,8 @@ Roughcut adds a panel to every YouTube video you watch. One click and you get:
   with the segments viewers rewatch most marked.
 
 Everything is read from the video itself by an AI model, so it works on videos
-with no description, no chapters and no transcript. Long videos are read in
-full, up to 3 hours.
+with no description, no chapters and no transcript. Videos up to 3 hours long
+are read in full.
 
 Your library lives in your browser. Every summary you've made is a click away in
 the popup: search it, group videos into collections, save videos to summarize

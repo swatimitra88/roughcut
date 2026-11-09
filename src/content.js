@@ -517,8 +517,15 @@ async function paintCost() {
   // The price goes on the button itself, so nobody presses it without seeing
   // what it costs. No length yet (an ad is playing, or the player has not
   // loaded): no price is promised.
+  // Past three hours only the start is read, and the button says so at the
+  // moment of paying, not in a note someone might not read.
+  const tooLong = duration !== null && duration > MAX_VIDEO_SECONDS + 60;
   const btn = document.getElementById('yt-sum-btn');
-  if (btn) btn.textContent = duration === null ? 'Summarize' : `Summarize (${creditWord(n)})`;
+  if (btn) {
+    btn.textContent = duration === null ? 'Summarize'
+      : tooLong ? `Summarize first ${MAX_VIDEO_SECONDS / 3600}h (${creditWord(n)})`
+      : `Summarize (${creditWord(n)})`;
+  }
 
   // A receipt line: how long the video is on the left, what is left on the right.
   const cost = document.createElement('span');
@@ -529,7 +536,6 @@ async function paintCost() {
   const run = document.createElement('span');
   run.className = 'yt-sum-usage-run';
   if (duration === null) run.append('1 credit per 30 min');
-  else if (duration > MAX_VIDEO_SECONDS + 60) run.append(lengthLabel(duration), ' · reads the first 3 hours');
   else run.append(lengthLabel(duration), ' video');
   cost.append(run);
 
@@ -571,6 +577,7 @@ async function paintCost() {
 
   el.textContent = '';
   el.append(cost, left);
+  paintCoverage();
 }
 
 // The most one video can draw on. The server charges a video wholly to free
@@ -1203,6 +1210,24 @@ function showError(err) {
   showState('error');
 }
 
+// Past three hours only the start is read. Said where the summary is, so it is
+// never mistaken for an account of the whole video. A saved result can open
+// before the player knows the length, so this runs again from paintCost,
+// which every change of length triggers.
+let lastCoverage = null;
+function paintCoverage() {
+  const c = lastCoverage;
+  if (!c || c.videoId !== getVideoId()) return;
+  // A read that stopped at the three-hour mark means the video went on past
+  // it, so the note does not wait for the player: during an ad it reports the
+  // ad's length, not the video's.
+  const len = videoDuration();
+  const atCap = Boolean(c.coveredSec) && c.coveredSec >= MAX_VIDEO_SECONDS - 60;
+  const partial = len ? Boolean(c.coveredSec) && len > c.coveredSec + 60 : atCap;
+  const of = len && partial ? `this ${lengthLabel(len)} video` : 'this video';
+  setText('yt-sum-full-text', partial ? `Covers the first ${lengthLabel(c.coveredSec)} of ${of}. ${c.text}` : c.text);
+}
+
 function showResult(summary, coveredSec = null) {
   const list = document.getElementById('yt-sum-takeaways-list');
   list.textContent = '';
@@ -1216,13 +1241,8 @@ function showResult(summary, coveredSec = null) {
     li.append(num, txt);
     list.appendChild(li);
   });
-  // Past three hours only the start is read. Said where the summary is, so
-  // it is never mistaken for an account of the whole video.
-  const len = videoDuration();
-  const partial = coveredSec && len && len > coveredSec + 60;
-  setText('yt-sum-full-text', partial
-    ? `Covers the first ${lengthLabel(coveredSec)} of this ${lengthLabel(len)} video. ${summary.fullSummary}`
-    : summary.fullSummary);
+  lastCoverage = { videoId: getVideoId(), text: summary.fullSummary, coveredSec };
+  paintCoverage();
   showState('result');
   paintSummaryPanel();
   selectTab('summary');
