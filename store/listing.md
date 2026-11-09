@@ -16,24 +16,25 @@ Keep this file the single source so the listing and the product never drift.
 ```
 Roughcut adds a panel to every YouTube video you watch. One click and you get:
 
-• A summary — five key takeaways, then the full picture in plain prose.
-• Chapters — the video split into sections you can click to jump straight to.
-• Clips — the moments worth cutting into a short, ranked by how strong they are,
+• A summary: the key takeaways, then the full picture in plain prose.
+• Chapters: the video split into sections you can click to jump straight to.
+• Clips: the moments worth cutting into a short, ranked by how strong they are,
   with the segments viewers rewatch most marked.
 
 Everything is read from the video itself by an AI model, so it works on videos
-with no description, no chapters and no transcript.
+with no description, no chapters and no transcript. Long videos are read in
+full, up to 3 hours.
 
 Your library lives in your browser. Every summary you've made is a click away in
-the popup — search it, group videos into collections, save videos to summarize
+the popup: search it, group videos into collections, save videos to summarize
 later, or combine several summaries into one overview. Export anything as text or
-Markdown, or sync your whole library to a folder on your computer.
+Markdown, or keep your whole library as files in a folder on your computer.
 
-Sign in with Google and get 5 free credits a month. Paid plans start at $5 a
-month for 20 credits, or buy 20 once for $6 with no subscription. A video costs
-1 credit for every 30 minutes of its length, up to 3 hours, and you see the cost
-before you start. Your free credits and your plan follow your Google account
-to any computer.
+Sign in with Google and get 5 free credits a month. A video costs 1 credit for
+every 30 minutes of its length, and the price shows on the button before you
+start. Paid plans start at $5 a month for 20 credits, or buy 20 once for $6 with
+no subscription. Your free credits and your plan follow your Google account to
+any computer.
 
 Roughcut never downloads, stores or redistributes video. Your library is stored
 only in Chrome. Signing in shares only your Google account ID and email address
