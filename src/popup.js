@@ -9,6 +9,7 @@ import {
   listCollections, createCollection, assignToCollection, deleteCollection,
 } from './lib/collections.js';
 import { PLANS, FREE_CREDITS } from './lib/api.js';
+import { signInConfigured } from './lib/auth.js';
 import * as vault from './lib/vault.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -28,6 +29,15 @@ let confirmTimer = null;
 let batchRunning = false;
 let batchNote = '';
 let combineRunning = false;
+// A Google window this popup asked for is open (only seen when the popup runs
+// as a tab; as a toolbar popup it closes the moment that window takes focus).
+let signingIn = false;
+// What the last sign-in from an account button came to, shown where that
+// button was: { text, error }. Cleared by the next attempt or a sign-in.
+let signInMsg = null;
+// Set while a selection put back after a sign-in says the sign-in has not
+// landed yet, so the note can change when it does.
+let resumeAction = null;
 const selected = new Set();
 
 // The server refuses more than this in one synthesis.
@@ -107,7 +117,7 @@ function setView(name) {
   $('view-synthesis').classList.toggle('is-open', name === 'synthesis');
   $('view-settings').classList.toggle('is-open', name === 'settings');
   $('view-plans').classList.toggle('is-open', name === 'plans');
-  $('footer-get').hidden = name === 'plans';
+  syncFooterGet();
   $('view-name').textContent =
     { settings: 'Settings', plans: 'Plans', detail: 'Summary', synthesis: 'Synthesis' }[name] || '';
 }
@@ -204,6 +214,7 @@ function buildRow(entry, summarized) {
     if (selected.has(entry.videoId)) selected.delete(entry.videoId);
     else selected.add(entry.videoId);
     batchNote = '';
+    resumeAction = null;
     li.classList.toggle('is-selected', selected.has(entry.videoId));
     renderSelectBar();
   });
@@ -404,28 +415,40 @@ function renderSelectBar() {
 
   $('select-count').textContent = `${picked.length} selected`;
 
+  // Summarizing and combining both need a Google session. Signed out, each
+  // button says it starts with Google, since pressing it opens that window;
+  // in a build that cannot sign in neither can start at all.
+  const signedIn = Boolean(account?.signedIn);
+  const blocked = !signedIn && !signInConfigured();
+
   const sum = $('act-summarize');
   // Mid-batch the label is the progress counter, which summarizeSelected owns.
   if (batchRunning) {
     sum.disabled = true;
   } else {
-    sum.disabled = pending === 0;
-    sum.textContent = pending ? `Summarize ${pending}` : 'All summarized';
+    sum.disabled = pending === 0 || blocked || signingIn;
+    sum.textContent = !pending ? 'All summarized'
+      : signedIn || blocked ? `Summarize ${pending}`
+      : 'Sign in to summarize';
   }
 
   const comb = $('act-combine');
-  comb.disabled = done < 2 || done > MAX_COMBINE || combineRunning;
+  comb.disabled = done < 2 || done > MAX_COMBINE || combineRunning || blocked || signingIn;
   // The result is kept by the service worker, so saying so is honest as well
   // as reassuring: a half-minute of a disabled button with no label change
   // reads as a hang.
-  comb.textContent = combineRunning ? 'Combining…' : (done >= 2 ? `Combine ${done}` : 'Combine');
+  comb.textContent = combineRunning ? 'Combining…'
+    : done < 2 ? 'Combine'
+    : signedIn || blocked ? `Combine ${done}`
+    : 'Sign in to combine';
 
   // The price note wins while there is something to summarize: that is the
   // button about to spend credits. The combine hint can wait one click.
   $('select-note').textContent =
     batchNote ? batchNote
+    : blocked && (pending || done >= 2) ? NO_SIGNIN_TEXT
     : done > MAX_COMBINE ? `Max ${MAX_COMBINE} to combine`
-    : pending ? 'Over 15 min counts as 2'
+    : pending ? (signedIn ? 'Over 15 min counts as 2' : '3 free a month with Google · over 15 min counts as 2')
     : done === 1 ? 'Combine needs 2 summaries' : '';
 }
 
@@ -436,15 +459,18 @@ function canAffordOne(a) {
 }
 
 async function summarizeSelected() {
-  if (batchRunning) return;
+  if (batchRunning || signingIn) return;
   const picked = selectedEntries().filter(e => !e.summarized);
   if (!picked.length) return;
+  if (!account?.signedIn) return signInFirst('summarize', picked);
   batchRunning = true;
   batchNote = '';
+  resumeAction = null;
   const btn = $('act-summarize');
   btn.disabled = true;
   let n = 0, done = 0, needsTwo = 0, failed = 0, gone = 0;
   let stoppedBy = null;
+  let signedOut = false;
   try {
     for (const e of picked) {
       btn.textContent = `Summarizing ${++n}/${picked.length}…`;
@@ -457,10 +483,15 @@ async function summarizeSelected() {
         const res = await chrome.runtime.sendMessage({ type: 'SUMMARIZE_WITH_URL', videoId: e.videoId, entry: e });
         if (res?.summary) {
           done++;
+        } else if (SIGNIN_STOP.has(res?.error)) {
+          // The session ended mid-batch and could not be renewed quietly. Every
+          // remaining video would be refused the same way, and none of them
+          // failed: they wait, still selected, for the sign-in.
+          signedOut = true;
+          break;
         } else if (PAYWALL.has(res?.error)) {
-          // The shared-network cap blocks every free video alike, and a refused
-          // video that counts as 1 means nothing cheaper is left to try.
-          if (res.error !== 'RATE_LIMITED_NETWORK' && res.needed !== 1 && canAffordOne(res.account)) {
+          // A refused video that counts as 1 means nothing cheaper is left to try.
+          if (res.needed !== 1 && canAffordOne(res.account)) {
             needsTwo++;
             continue;
           }
@@ -477,16 +508,21 @@ async function summarizeSelected() {
   }
 
   const total = picked.length - gone;
-  const bits = [stoppedBy ? `${done} of ${total} done` : `${done} done`];
-  // Each of these counts as 2 and only 1 was left, so length is the reason.
-  if (needsTwo) bits.push(`${needsTwo} skipped (over 15 min)`);
-  if (failed) bits.push(`${failed} failed`);
-  batchNote = total ? bits.join(' · ') : '';
+  if (signedOut) {
+    batchNote = `Signed out · ${done} of ${total} done`;
+  } else {
+    const bits = [stoppedBy ? `${done} of ${total} done` : `${done} done`];
+    // Each of these counts as 2 and only 1 was left, so length is the reason.
+    if (needsTwo) bits.push(`${needsTwo} skipped (over 15 min)`);
+    if (failed) bits.push(`${failed} failed`);
+    batchNote = total ? bits.join(' · ') : '';
+  }
 
   await reload();
   await loadAccount();
   // Running out mid-batch is the one failure worth interrupting for: every
-  // remaining video would fail the same way.
+  // remaining video would fail the same way. A lapsed sign-in stays here,
+  // where the button now offers it; Plans would only offer to buy.
   if (stoppedBy) {
     setView('plans');
     $('plan-error').textContent = `${ERRORS[stoppedBy]} ${batchNote}`;
@@ -494,9 +530,12 @@ async function summarizeSelected() {
 }
 
 async function combineSelected() {
-  if (combineRunning) return;
+  if (combineRunning || signingIn) return;
   const picked = selectedEntries().filter(e => e.summarized);
   if (picked.length < 2 || picked.length > MAX_COMBINE) return;
+  if (!account?.signedIn) return signInFirst('combine', picked);
+  batchNote = '';
+  resumeAction = null;
   combineRunning = true;
   renderSelectBar();
   synthesis = null;
@@ -520,12 +559,124 @@ async function combineSelected() {
     // The background keeps the result for a popup that closed mid-run. Left
     // unseen only if the user already backed out of this view.
     if ($('app').dataset.view === 'synthesis') markSynthesisSeen().catch(() => {});
+  } else if (SIGNIN_STOP.has(res?.error)) {
+    // Back to the selection, whose button now offers the sign-in; an error
+    // screen would leave them one step further from it.
+    $('synth-loading').hidden = true;
+    const expired = res.authExpired || res.error === 'AUTH_EXPIRED';
+    batchNote = expired ? ERRORS.AUTH_EXPIRED : errorText(res);
+    if ($('app').dataset.view === 'synthesis') setView('library');
+    renderSelectBar();
   } else {
     $('synth-loading').hidden = true;
     $('synth-error-msg').textContent = errorText(res);
     $('synth-error').hidden = false;
   }
   loadAccount();
+}
+
+// ── Sign-in ──────────────────────────────────────────────────────────────────
+// Asks the background for a Google sign-in and reports whether there is a
+// session afterwards. The account is re-read rather than the reply trusted: a
+// worker restarted mid-flow loses the reply but keeps the session it stored.
+async function runSignIn() {
+  signingIn = true;
+  paintPlan();
+  let res = null;
+  try {
+    res = await chrome.runtime.sendMessage({ type: 'SIGN_IN' });
+  } catch { /* judged by the account below */ }
+  const fresh = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' }).catch(() => null);
+  signingIn = false;
+  if (fresh) account = fresh;
+  const ok = Boolean(account?.signedIn);
+  return { ok, code: ok ? null : (res?.error || 'SIGNIN_FAILED') };
+}
+
+// The footer, the home nudge and the Plans view all start here.
+async function signInAccount() {
+  if (signingIn || !signInConfigured()) return;
+  signInMsg = { text: 'Waiting for Google', error: false };
+  const { ok, code } = await runSignIn();
+  signInMsg = ok ? null : { text: errorText(code), error: code !== 'SIGNIN_CANCELLED' };
+  setAccount(account);
+}
+
+// The Google window takes focus, and a toolbar popup closes the moment it
+// loses focus, taking everything after the await with it. The background
+// finishes the sign-in regardless, so what was picked is parked in session
+// storage for the next open to put back (resumePendingSignIn). A popup opened
+// as a tab stays open and simply carries on.
+const PENDING_KEY = 'pending_batch';
+const PENDING_FRESH_MS = 600000;
+const SIGNIN_UNFINISHED = "Sign-in didn't finish.";
+
+async function signInFirst(action, picked) {
+  if (signingIn) return;
+  if (!signInConfigured()) {
+    batchNote = NO_SIGNIN_TEXT;
+    return renderSelectBar();
+  }
+  const pending = { ids: picked.map(e => e.videoId), at: Date.now() };
+  // Only a combine is marked; a plain { ids, at } is a batch to summarize.
+  if (action === 'combine') pending.action = 'combine';
+  await chrome.storage.session.set({ [PENDING_KEY]: pending }).catch(() => {});
+  batchNote = 'Waiting for Google';
+  resumeAction = null;
+  const { ok, code } = await runSignIn();
+  await chrome.storage.session.remove(PENDING_KEY).catch(() => {});
+  batchNote = ok ? '' : errorText(code);
+  setAccount(account);
+  if (!ok) return;
+  return action === 'combine' ? combineSelected() : summarizeSelected();
+}
+
+function resumeReady(action) {
+  const picked = selectedEntries();
+  const n = picked.filter(e => (action === 'combine' ? e.summarized : !e.summarized)).length;
+  return `Signed in. Press ${action === 'combine' ? 'Combine' : 'Summarize'} ${n} to start.`;
+}
+
+// The other half of signInFirst. Nothing starts by itself: the person reopened
+// the popup, perhaps much later, and pressing the button again is cheap.
+async function resumePendingSignIn() {
+  let pending = null;
+  try {
+    ({ [PENDING_KEY]: pending } = await chrome.storage.session.get(PENDING_KEY));
+  } catch { return; }
+  // Kept until the sign-in it waits on has landed: reopening the popup while
+  // Google's window is still open must not use it up.
+  const drop = () => chrome.storage.session.remove(PENDING_KEY).catch(() => {});
+  if (!pending) return;
+  if (!Array.isArray(pending.ids) || !(Date.now() - pending.at < PENDING_FRESH_MS)) return drop();
+  const action = pending.action === 'combine' ? 'combine' : 'summarize';
+  // Only what can still be acted on comes back: a video deleted or summarized
+  // meanwhile is not queued any more, and a combine needs the summaries.
+  const summarized = new Set(entries.map(e => e.videoId));
+  const ids = [];
+  for (const id of pending.ids.slice(0, 200)) {
+    if (typeof id !== 'string') continue;
+    const keep = action === 'combine' ? summarized.has(id) : !summarized.has(id) && await isQueued(id);
+    if (keep) ids.push(id);
+  }
+  if (!ids.length) return drop();
+  selected.clear();
+  for (const id of ids) selected.add(id);
+  const fresh = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' }).catch(() => null);
+  if (fresh) account = fresh;
+  // The sign-in can land a moment after this opens; setAccount swaps the note
+  // when it does.
+  if (account?.signedIn) {
+    drop();
+    batchNote = resumeReady(action);
+    resumeAction = null;
+  } else {
+    const waiting = await chrome.runtime.sendMessage({ type: 'SIGN_IN_PENDING' }).catch(() => false);
+    batchNote = waiting ? 'Waiting for Google' : SIGNIN_UNFINISHED;
+    resumeAction = action;
+  }
+  render();
+  paintPlan();
 }
 
 const SYNTH_KEY = 'last_synthesis';
@@ -746,20 +897,29 @@ function synthesisText() {
 }
 
 // ── Plan and balance ─────────────────────────────────────────────────────────
-const PAYWALL = new Set(['LIMIT_REACHED', 'NO_CREDITS', 'RATE_LIMITED_NETWORK']);
+const PAYWALL = new Set(['LIMIT_REACHED', 'NO_CREDITS']);
+// Answers that mean "sign in", never "buy" and never "something broke".
+const SIGNIN_NEEDED = new Set(['SIGNIN_REQUIRED', 'AUTH_REQUIRED', 'AUTH_EXPIRED']);
+// What stops a batch or a combine for want of a session. SIGNIN_UNAVAILABLE
+// joins them because every later call would get the same answer.
+const SIGNIN_STOP = new Set([...SIGNIN_NEEDED, 'SIGNIN_UNAVAILABLE']);
+// A build without a Google client id. Known before anything is pressed.
+const NO_SIGNIN_TEXT = "Sign-in isn't available in this version.";
 const ERRORS = {
   LIMIT_REACHED: 'Free videos used up.',
   NO_CREDITS: 'No videos left.',
-  RATE_LIMITED_NETWORK: 'Network free limit reached.',
   RATE_LIMITED: 'Too many tries. Try later.',
   BILLING_UNAVAILABLE: 'Checkout is down. Try again shortly.',
   NETWORK: 'No connection. Check your internet.',
+  SIGNIN_REQUIRED: 'Sign in with Google to summarize.',
   SIGNIN_CANCELLED: 'Sign-in was cancelled.',
   SIGNIN_FAILED: "Sign-in didn't complete. Try again.",
-  SIGNIN_UNAVAILABLE: 'Sign-in is unavailable right now.',
+  SIGNIN_REFUSED: "Google didn't accept the sign-in. Try again.",
+  SIGNIN_UNAVAILABLE: "Sign-in isn't available right now. Try again shortly.",
+  BAD_AUTH_REQUEST: "Sign-in didn't complete. Try again.",
   TIMEOUT: 'Took too long. Try again.',
-  AUTH_REQUIRED: 'Sign in to buy.',
-  AUTH_EXPIRED: 'Signed out. Sign in again to buy.',
+  AUTH_REQUIRED: 'Sign in with Google to continue.',
+  AUTH_EXPIRED: 'Your sign-in expired. Sign in again.',
   NEED_TWO_VIDEOS: 'Select two summarized videos.',
   TOO_MANY_VIDEOS: `Max ${MAX_COMBINE} videos.`,
   UPSTREAM_FAILED: 'No response. Try again.',
@@ -770,7 +930,7 @@ const ERRORS = {
   BAD_JSON: 'Unreadable answer. Try again.',
   BAD_SHAPE: 'Unreadable answer. Try again.',
   EMPTY_RESPONSE: 'Empty answer. Try again.',
-  NOT_LINKED: 'No purchase on this browser yet.',
+  NOT_LINKED: 'No purchase on this account yet.',
   BAD_PLAN: 'Plan unavailable. Pick another.',
   ALREADY_SUBSCRIBED: 'Already subscribed. Use Manage plan.',
 };
@@ -778,10 +938,16 @@ const GENERIC_ERROR = 'Something went wrong. Try again.';
 
 // Users never see a raw code. "Not counted" is only ever the server's word:
 // `charged` is 0 exactly when nothing was kept, and a paywall never charged.
+// Nor does a sign-in problem, where the words would only raise a question.
 function errorText(res) {
   const code = typeof res === 'string' ? res : res?.error;
+  // The same code comes from a build with no client id and from the server's
+  // half of sign-in being down. Only this side can tell them apart.
+  if (code === 'SIGNIN_UNAVAILABLE' && !signInConfigured()) return NO_SIGNIN_TEXT;
   const text = ERRORS[code] || GENERIC_ERROR;
-  return res?.charged === 0 && !PAYWALL.has(code) ? `${text} Not counted.` : text;
+  const quiet = PAYWALL.has(code) || SIGNIN_NEEDED.has(code)
+    || /^SIGNIN_/.test(code || '') || code === 'BAD_AUTH_REQUEST';
+  return res?.charged === 0 && !quiet ? `${text} Not counted.` : text;
 }
 
 const PLAN_NAMES = { starter: 'Starter', standard: 'Standard', pro: 'Pro' };
@@ -800,40 +966,60 @@ function planState(a) {
   return a.renewsAt ? `renews ${shortDate(a.renewsAt)}` : '';
 }
 
+// Stays in step with the account, not just the view: a signed-out user of a
+// build that cannot sign in has nowhere for it to lead.
+function syncFooterGet() {
+  $('footer-get').hidden = $('app').dataset.view === 'plans' || (!account?.signedIn && !signInConfigured());
+}
+
 function paintPlan() {
   const a = account || { free: FREE_CREDITS, freeLimit: FREE_CREDITS, signedIn: false, email: null, linked: false, paid: null };
+  // Signed out there is no balance to show. The free videos belong to a Google
+  // account, and the count stored here is either the default offer or the
+  // last account's, so no figure below is shown to someone signed out.
+  const signedIn = Boolean(a.signedIn);
+  const configured = signInConfigured();
+  const linked = signedIn && Boolean(a.linked);
   // A linked balance of null means "not known right now". It shows as "…" and
   // no total is claimed, so a paying user never sees a false zero.
-  const paidKnown = !a.linked || typeof a.paid === 'number';
-  const paid = a.linked && paidKnown ? a.paid : 0;
-  const subscribed = a.linked && LIVE.has(a.status) && PLAN_NAMES[a.plan];
+  const paidKnown = !linked || typeof a.paid === 'number';
+  const paid = linked && paidKnown ? a.paid : 0;
+  const subscribed = linked && LIVE.has(a.status) && PLAN_NAMES[a.plan];
   const total = paid + a.free;
   const shown = paidKnown ? total : '…';
   const left = `${shown} video${shown === 1 ? '' : 's'} left`;
 
-  $('app').classList.toggle('is-paid', Boolean(a.linked));
+  $('app').classList.toggle('is-paid', linked);
   $('pro-badge').hidden = !subscribed;
   $('pro-badge').textContent = subscribed ? PLAN_NAMES[a.plan] : '';
 
   // Lead with what the user has: the plan they pay for, else what they hold.
   const limit = a.freeLimit || FREE_CREDITS;
-  $('plan-label').textContent = subscribed ? 'Current plan' : 'Balance';
-  $('plan-name').textContent = subscribed ? PLAN_NAMES[a.plan] : a.linked ? left : 'Free';
-  const bits = [];
-  if (subscribed) bits.push(left, planState(a));
-  else if (!a.linked) {
-    bits.push(`${a.free} of ${limit} free`);
-    if (a.free < limit && a.resetsOn) bits.push(`resets ${shortDate(a.resetsOn)}`);
+  if (!signedIn) {
+    $('plan-label').textContent = 'Account';
+    $('plan-name').textContent = 'Not signed in';
+    $('plan-sub').textContent = configured ? '3 free videos a month with Google' : "Sign-in isn't available in this version";
+    $('plan-text').title = '';
+  } else {
+    $('plan-label').textContent = subscribed ? 'Current plan' : 'Balance';
+    $('plan-name').textContent = subscribed ? PLAN_NAMES[a.plan] : linked ? left : 'Free';
+    const bits = [];
+    if (subscribed) bits.push(left, planState(a));
+    else if (!linked) {
+      bits.push(`${a.free} of ${limit} free`);
+      if (a.free < limit && a.resetsOn) bits.push(`resets ${shortDate(a.resetsOn)}`);
+    }
+    $('plan-sub').textContent = bits.filter(Boolean).join(' · ');
+    $('plan-text').title = linked ? `${paidKnown ? paid : '…'} paid · ${a.free} of ${limit} free this month` : '';
   }
-  $('plan-sub').textContent = bits.filter(Boolean).join(' · ');
-  $('plan-text').title = a.linked ? `${paidKnown ? paid : '…'} paid · ${a.free} of ${limit} free this month` : '';
   $('plan-manage').hidden = !subscribed;
   // With a plan, the only thing left to buy is a Pack.
   $('plans-label').textContent = subscribed ? 'Top up' : 'Plans';
-  $('plan-failed').hidden = a.checkout !== 'failed';
-  // The meter measures the free allowance; a paid balance has no ceiling to fill.
-  $('plan-meter').parentElement.hidden = Boolean(a.linked);
-  $('plan-meter').style.width = a.linked
+  $('plan-failed').hidden = !signedIn || a.checkout !== 'failed';
+  // The meter measures the free allowance; a paid balance has no ceiling to
+  // fill, and signed out there is no allowance yet.
+  $('plan-meter').parentElement.hidden = linked || !signedIn;
+  $('plan-meter').style.width = linked || !signedIn
     ? '100%'
     : `${Math.round((a.free / (a.freeLimit || FREE_CREDITS)) * 100)}%`;
 
@@ -877,35 +1063,55 @@ function paintPlan() {
 
   paintCreditNudge(a, paidKnown ? total : null);
   $('settings-credits-text').textContent =
-    subscribed ? `${PLAN_NAMES[a.plan]} · ${shown} left`
-    : a.linked ? left
+    !signedIn ? 'Not signed in'
+    : subscribed ? `${PLAN_NAMES[a.plan]} · ${shown} left`
+    : linked ? left
     : `${a.free} of ${limit} free`;
 
   const fc = $('footer-credits');
   fc.textContent = '';
-  fc.appendChild(el('span', 'n', String(shown)));
-  fc.append(a.linked ? ` video${shown === 1 ? '' : 's'} left` : ` of ${limit} free`);
-  $('footer-get').textContent = subscribed ? 'Top up' : 'Get more';
+  if (!signedIn) {
+    fc.append(configured ? '3 free videos a month' : 'Sign-in unavailable');
+  } else {
+    fc.appendChild(el('span', 'n', String(shown)));
+    fc.append(linked ? ` video${shown === 1 ? '' : 's'} left` : ` of ${limit} free`);
+  }
+  const get = $('footer-get');
+  get.textContent = !signedIn ? 'Sign in' : subscribed ? 'Top up' : 'Get more';
+  get.disabled = !signedIn && signingIn;
+  syncFooterGet();
   paintAccount();
+  // The batch and combine labels depend on the session too.
+  renderSelectBar();
 }
 
 
-// Shown on the home screen only when it matters: the last free video, none
-// left, or a paid balance about to run out. Otherwise the library stays clean.
+// Shown on the home screen only when it matters: no sign-in yet, the last
+// free video, none left, or a paid balance about to run out. Otherwise the
+// library stays clean.
 function paintCreditNudge(a, total) {
   const box = $('credit-nudge');
   const monthly = PLANS.find(p => p.per !== 'once');
   const from = monthly ? `Plans from ${monthly.price}${monthly.per}` : '';
+  const signedIn = Boolean(a.signedIn);
+  const configured = signInConfigured();
+  const linked = signedIn && Boolean(a.linked);
   let title = '';
   let body = '';
-  if (!a.linked && a.free === 0) {
+  if (!signedIn && configured) {
+    title = 'Sign in to start';
+    body = (signInMsg && signInMsg.text) || '3 free videos a month with your Google account';
+  } else if (!signedIn) {
+    title = "Sign-in isn't available";
+    body = 'Summaries need a Google sign-in';
+  } else if (!linked && a.free === 0) {
     const back = shortDate(a.resetsOn);
     title = 'No free videos left';
     body = back ? `Resets ${back}` : from;
-  } else if (!a.linked && a.free === 1) {
+  } else if (!linked && a.free === 1) {
     title = '1 free video left';
     body = from;
-  } else if (a.linked && total !== null && total <= 3) {
+  } else if (linked && total !== null && total <= 3) {
     title = total === 0 ? 'No videos left' : `${total} video${total === 1 ? '' : 's'} left`;
     body = a.status === 'active' && a.renewsAt ? `Renews ${shortDate(a.renewsAt)}` : '';
   }
@@ -915,9 +1121,14 @@ function paintCreditNudge(a, total) {
   $('app').classList.toggle('has-credit-nudge', Boolean(title));
   $('credit-nudge-title').textContent = title;
   $('credit-nudge-body').textContent = body;
+  // A cancelled sign-in is a choice, so only a real failure is shown in red.
+  $('credit-nudge-body').classList.toggle('is-error', Boolean(!signedIn && signInMsg && signInMsg.error));
   // Matches whatever the plans screen calls it, so one screen never offers the
   // same destination under two names.
-  $('credit-nudge-go').textContent = a.linked ? 'Top up' : 'Get more';
+  const go = $('credit-nudge-go');
+  go.textContent = !signedIn ? 'Sign in' : linked ? 'Top up' : 'Get more';
+  go.hidden = !signedIn && !configured;
+  go.disabled = !signedIn && signingIn;
   // One nudge at a time; the balance one is the more urgent.
   if (title) $('vault-nudge').hidden = true;
 }
@@ -927,7 +1138,9 @@ async function billing(btn, message) {
   btn.disabled = true;
   try {
     const res = await chrome.runtime.sendMessage(message);
-    if (res?.error) $('plan-error').textContent = errorText(res);
+    // Closing Google's window is a choice, said in the neutral account note.
+    if (res?.error === 'SIGNIN_CANCELLED') { signInMsg = { text: errorText(res), error: false }; paintAccount(); }
+    else if (res?.error) $('plan-error').textContent = errorText(res);
   } catch {
     $('plan-error').textContent = GENERIC_ERROR;
   } finally {
@@ -935,37 +1148,71 @@ async function billing(btn, message) {
   }
 }
 
-// Which Google account a purchase would belong to. Nothing to do before
-// buying: the sign-in happens on the way to the payment page.
+// Which Google account the free videos and any plan belong to. Signed out,
+// the sign-in sits in the Account group at the top of Plans, where the
+// balance would otherwise be.
 function paintAccount() {
   const who = $('account-who');
   const out = $('account-signout');
   if (!who || !out) return;
   const signedIn = Boolean(account && account.signedIn);
+  const configured = signInConfigured();
   who.textContent = signedIn
     ? (account.email ? `Signed in as ${account.email}` : 'Signed in with Google')
-    : 'Your plan follows your Google account, on any computer';
+    : configured ? 'Your free videos and plan follow your Google account, on any computer' : '';
   out.hidden = !signedIn;
+  const signin = $('plan-signin');
+  signin.hidden = signedIn || !configured;
+  signin.disabled = signingIn;
+  const note = $('plan-signin-note');
+  note.textContent = !signedIn && signInMsg ? signInMsg.text : '';
+  note.classList.toggle('is-error', Boolean(!signedIn && signInMsg && signInMsg.error));
 }
 
 async function signOutAccount() {
   const out = $('account-signout');
   out.disabled = true;
+  signInMsg = null;
   try {
     await chrome.runtime.sendMessage({ type: 'SIGN_OUT' });
-    account = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' });
-    paintPlan();
+    setAccount(await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' }));
   } catch { /* the stored session is dropped either way on the next call */ }
   finally { out.disabled = false; }
+}
+
+// Every account the popup paints goes through here. A selection put back
+// after a sign-in said "didn't finish" only until the sign-in lands, which
+// can be a moment after the popup reopened.
+function setAccount(a) {
+  account = a;
+  if (account?.signedIn) signInMsg = null;
+  if (resumeAction && account?.signedIn && (batchNote === SIGNIN_UNFINISHED || batchNote === 'Waiting for Google')) {
+    batchNote = resumeReady(resumeAction);
+    resumeAction = null;
+    chrome.storage.session.remove(PENDING_KEY).catch(() => {});
+  }
+  paintPlan();
+}
+
+// The stored account changes under the popup (a reply, a sign-in in another
+// tab). It is read back through the background, which checks it against the
+// session token; the newest read wins if two cross.
+let accountReads = 0;
+async function rereadAccount() {
+  const seq = ++accountReads;
+  const a = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' }).catch(() => null);
+  if (a && seq === accountReads) setAccount(a);
 }
 
 // Shows what is stored at once, then corrects it from the server — the
 // popup should never open on a spinner.
 async function loadAccount() {
-  account = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' }).catch(() => null);
-  paintPlan();
+  let seq = ++accountReads;
+  const stored = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' }).catch(() => null);
+  if (seq === accountReads) setAccount(stored);
+  seq = ++accountReads;
   const fresh = await chrome.runtime.sendMessage({ type: 'REFRESH_ACCOUNT' }).catch(() => null);
-  if (fresh && typeof fresh.free === 'number') { account = fresh; paintPlan(); }
+  if (fresh && typeof fresh.free === 'number' && seq === accountReads) setAccount(fresh);
 }
 
 // ── Markdown folder ──────────────────────────────────────────────────────────
@@ -1118,10 +1365,13 @@ function wire() {
   $('vault-forget').addEventListener('click', forgetVault);
 
   // Plans live on their own screen: nobody should have to find them inside
-  // Settings. Every "get more" entry point lands here.
-  for (const id of ['footer-get', 'credit-nudge-go', 'settings-plans']) {
-    $(id).addEventListener('click', () => setView('plans'));
+  // Settings. Every "get more" entry point lands here. Signed out, the footer
+  // and the nudge carry "Sign in" instead, and do just that.
+  for (const id of ['footer-get', 'credit-nudge-go']) {
+    $(id).addEventListener('click', () => (account?.signedIn ? setView('plans') : signInAccount()));
   }
+  $('settings-plans').addEventListener('click', () => setView('plans'));
+  $('plan-signin').addEventListener('click', signInAccount);
   $('plan-manage').addEventListener('click', (ev) => billing(ev.currentTarget, { type: 'OPEN_PORTAL' }));
   $('account-signout').addEventListener('click', signOutAccount);
 }
@@ -1134,6 +1384,9 @@ async function init() {
 
   loadAccount();
   await reload();
+  // A batch or combine that sent this popup's last copy to Google comes back
+  // selected, before anything else claims the view.
+  await resumePendingSignIn().catch(() => {});
   // A deep link to Plans wins; the result keeps until the next ordinary open.
   if (location.hash !== '#plans') await openPendingSynthesis().catch(() => {});
   await initVault();
@@ -1148,10 +1401,9 @@ init();
 // the rows refresh too, but the progress label is the batch's own.
 let reloadTimer = null;
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes.account && changes.account.newValue) {
-    account = changes.account.newValue;
-    paintPlan();
-  }
+  // The session token counts as much as the account record: a sign-in or
+  // sign-out writes both, and either may be the one that lands last.
+  if (area === 'local' && (changes.account || changes.session)) rereadAccount();
   const listChanged = (area === 'local' && (changes.library || changes.queue)) || (area === 'session' && changes.running);
   if (!listChanged) return;
   clearTimeout(reloadTimer);

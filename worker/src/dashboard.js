@@ -66,7 +66,7 @@ fetch('/admin/stats?k=' + encodeURIComponent(q))
         d.today.cap ? '<div class="bar"><div class="fill ' + capClass + '" style="width:' + Math.min(100, capPct) + '%"></div></div>' : ''],
       ['Cost today', money(d.today.cost), 'gold', 'from real token counts', ''],
       ['Paid credits today', d.today.paid_credits, 'em', d.today.free_credits + ' free credits used', ''],
-      ['Cost this month', money(d.month.cost), '', d.month.installs + ' free users this month', ''],
+      ['Cost this month', money(d.month.cost), '', d.month.freeUsers + ' signed-in free users this month', ''],
     ].map(([k, v, cls, note, extra]) =>
       '<div class="card"><div class="k">' + k + '</div><div class="v ' + cls + '">' + v + '</div>' +
       '<div class="n">' + note + '</div>' + extra + '</div>').join('');

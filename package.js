@@ -8,8 +8,9 @@
 //
 // The two checks at the end exist because both of their failures are invisible
 // in the dashboard and expensive afterwards: a package whose client id is
-// empty passes review and then cannot sign anybody in, and a package carrying
-// a manifest "key" can be refused at upload.
+// empty cannot sign anybody in, and every video needs a sign-in, so nobody can
+// use it at all; and a package carrying a manifest "key" can be refused at
+// upload.
 
 const { execFileSync } = require('node:child_process');
 const {
@@ -88,7 +89,7 @@ if (hadKey) console.log('Stripped the manifest "key" from the package (kept in y
 // dist/background.js. An empty one is exactly what the first draft upload
 // needs — the upload is what mints the item id the OAuth client is created
 // against — and is also what makes a submitted package unable to sign anyone
-// in, which review does not catch and a customer does not report.
+// in, so nobody could summarize a single video with it.
 const signedIn = /GOOGLE_CLIENT_ID\s*=\s*["'][^"']+["']/.test(readFileSync('dist/background.js', 'utf8'));
 
 console.log('');
@@ -98,8 +99,9 @@ if (signedIn) {
   console.log('  grep GOOGLE_CLIENT_ID worker/wrangler.toml   # must be the SAME id, and deployed');
 } else {
   console.log('Sign-in: NO client id compiled in. DRAFT UPLOAD ONLY — do not submit for review.');
-  console.log('This package cannot sign anyone in, so nobody can buy anything. That is fine');
-  console.log('for the draft upload that mints your Item ID, and fatal if you submit it.');
+  console.log('This package cannot sign anyone in, and every video needs a sign-in, so nobody');
+  console.log('can use it: no free videos, no purchases. That is fine for the draft upload');
+  console.log('that mints your Item ID, and fatal if you submit it.');
   console.log('To make it submittable: put the client id in src/lib/auth.js, re-run');
   console.log('`npm run package`, and upload the new zip over the draft. See SETUP.md step 3.');
 }

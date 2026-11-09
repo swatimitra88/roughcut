@@ -11,9 +11,9 @@
 <main><div class="wrap">
 
 <h1>Privacy policy</h1>
-<p class="updated">Last updated 8 November 2026</p>
+<p class="updated">Last updated 9 November 2026</p>
 
-<p>Roughcut is built so that almost nothing about you ever leaves your computer. This page lists everything that does, and why.</p>
+<p>Roughcut keeps your library on your computer. To use it, you sign in with Google, so we know your Google account ID and email address. This page lists everything we receive, how long we keep it, and why.</p>
 
 <h2>What stays on your computer</h2>
 <p>These are stored locally in your Chrome browser and are <strong>never sent to us</strong>:</p>
@@ -22,15 +22,19 @@
   <li>Your collections and how you've organized them</li>
   <li>Your settings, and the folder you choose for Markdown export</li>
 </ul>
-<p>Uninstalling the extension deletes this data from Chrome. If you connected a Markdown folder, the files there are yours and are not touched.</p>
+<p>Uninstalling the extension deletes this data from Chrome. If you connected a Markdown folder, the files there are yours and are not touched. Uninstalling does not delete your account on our server. To delete that, see <a href="#choices">Your choices</a>.</p>
 
 <h2>What we receive</h2>
 <div class="scroll"><table>
   <tr><th>Data</th><th>Why</th><th>How long</th></tr>
-  <tr><td>The ID of a YouTube video you choose to analyze</td><td>To generate its summary, chapters or clips, and to remember that your copy has paid for that video so reopening it is free</td><td>While you use Roughcut</td></tr>
-  <tr><td>A random install ID</td><td>To count your monthly free uses. It is generated on install and is not linked to your name, email or Google account</td><td>While you use Roughcut</td></tr>
-  <tr><td>Your IP address</td><td>To prevent abuse of the free tier. Our host, Cloudflare, processes it briefly to rate-limit requests, as any web server must. What we store is only a salted one-way hash, which cannot be reversed to recover your address — your actual IP is never written to our database</td><td>The hash is kept while needed to enforce monthly limits</td></tr>
-  <tr><td>Titles and summaries of videos you select to combine</td><td>Only when you use "Combine into one", to build the synthesis</td><td>Only while processing</td></tr>
+  <tr><td>Your Google account ID and email address</td><td>To sign you in, count your free videos, link any plan you buy to you, and show which account you're signed in with. Google sends them to us when you sign in. If Google hasn't verified your email address, we don't store it</td><td>Until you delete your account</td></tr>
+  <tr><td>When you first signed in, and roughly when you last used Roughcut</td><td>To keep your account record current, and to find it if you ask us to delete it</td><td>Until you delete your account</td></tr>
+  <tr><td>How many free videos you used each month, and how many failed Combine requests we refunded each day</td><td>To enforce the limit of 3 free videos a month, and to stop a request that keeps failing from being refunded without limit</td><td>Deleted about two months after the last change</td></tr>
+  <tr><td>The IDs of the YouTube videos you analyze, and when</td><td>To generate each video's summary, chapters and clips, and to remember that your account already used a video on it, so reopening it costs nothing. This list is linked to your Google account</td><td>Until you delete your account</td></tr>
+  <tr><td>Your plan, if you buy one</td><td>To give you the videos you paid for. We store which plan you're on, its status and renewal date, your Dodo Payments customer ID, your video balance, and Dodo's ID for each payment. We never see your card details</td><td>Until you delete your account</td></tr>
+  <tr><td>A random install ID, created when you install the extension</td><td>Sent with each request. We store it only when you open a checkout, as a salted one-way hash on the checkout record, which also holds your account and the plan you chose. It lets us reopen the same checkout if you click a plan again, limit how many checkouts one browser can open in a day, and tell you if a payment didn't go through</td><td>Checkout records are deleted within 30 days</td></tr>
+  <tr><td>Your IP address</td><td>Our host, Cloudflare, uses it briefly to limit how many requests one network can send per minute, as any web server must. We don't store it, or any hash of it</td><td>Not stored</td></tr>
+  <tr><td>Titles and summaries of videos you select to combine</td><td>Only when you use Combine, to build one overview from several summaries. If the AI model fails on them, we keep a one-way hash of the request (never the text) so the same failing request isn't charged again</td><td>Only while processing. The hash is deleted after 6 hours</td></tr>
   <tr><td>Most-replayed timing data from the video page</td><td>To rank clips by what viewers rewatch. These are public numbers from YouTube, not about you</td><td>Only while processing</td></tr>
 </table></div>
 
@@ -42,31 +46,33 @@
 
 <h2>Who else is involved</h2>
 <ul class="list">
-  <li><strong>Google (Gemini API)</strong> analyzes the video and generates the summary. It receives the video's public URL.</li>
+  <li><strong>Google (Gemini API)</strong> analyzes the video and generates the summary. It receives the video's public URL and, when you combine videos, their titles and summaries.</li>
   <li><strong>Cloudflare</strong> hosts our server.</li>
-  <li><strong>Google (Sign-In)</strong> confirms who you are when you buy a plan. We receive your Google account's permanent ID and your email address, and nothing else — no access to your Gmail, Drive, contacts or anything else in your Google account.</li>
+  <li><strong>Google (Sign-In)</strong> confirms who you are before your first video. We receive your Google account's permanent ID and your email address, and nothing else. We get no access to your Gmail, Drive, contacts, YouTube account or anything else in your Google account, and we don't keep any Google token after you sign in.</li>
   <li><strong>Dodo Payments</strong> handles payments. If you buy a plan, they collect your name, email and payment details under <a href="https://dodopayments.com/privacy-policy">their privacy policy</a>. We never see your card number.</li>
 </ul>
 
-<h2>If you buy a plan</h2>
-<p>Buying requires signing in with Google, so that what you pay for belongs to you rather than to one copy of Chrome. It then works on every computer you sign in on, and survives reinstalling the browser.</p>
-<p>We store your Google account's permanent ID, your email address, and which plan you are on. We keep them for as long as you have an account with us, and delete them within 30 days of your asking. Email <a href="mailto:support@rough-cut.in">support@rough-cut.in</a> and we will delete the account and everything attached to it. For 60 days afterwards we keep only a one-way hash of the deleted ID, so a sign-in token issued before the deletion cannot recreate the account; it cannot be turned back into the ID, and is then removed. Signing out on its own removes the session from your browser and leaves the account alone.</p>
+<h2>Your account</h2>
+<p>You sign in with Google before your first video. Your free videos, the videos you've analyzed and any plan you buy belong to your Google account rather than to one copy of Chrome, so they work on every computer you sign in on and survive reinstalling the browser.</p>
+<p>After you sign in, the extension keeps a session from us (not a Google token) in Chrome, so you stay signed in. It lasts 60 days. Signing out removes it from that browser and leaves your account alone.</p>
+<p>We keep each item in the table above for the period shown there. When you ask us to delete your account, we delete it and everything linked to it within 30 days. For 60 days afterwards we keep only a one-way hash of the deleted ID, so a sign-in token issued before the deletion cannot recreate the account; it cannot be turned back into the ID, and is then removed. If you sign in again later, you start as a new account.</p>
 
 <h2>What we don't do</h2>
 <ul class="list">
   <li>No analytics, tracking pixels, or advertising</li>
   <li>No selling or sharing of data with anyone else</li>
-  <li>We don't know who you are until you buy something — the free videos need no sign-in</li>
+  <li>We use your email address only to show which account you're signed in with and to find your account when you contact us. We don't add it to any mailing list</li>
 </ul>
 
-<h2>Chrome Web Store</h2>
-<p>Roughcut's use of information received from Chrome APIs adheres to the <a href="https://developer.chrome.com/docs/webstore/program-policies/user-data-faq">Chrome Web Store User Data Policy</a>, including the Limited Use requirements. Data is used only to provide the features described above.</p>
+<h2>Chrome Web Store and Google APIs</h2>
+<p>Roughcut's use of information received from Chrome APIs adheres to the <a href="https://developer.chrome.com/docs/webstore/program-policies/user-data-faq">Chrome Web Store User Data Policy</a>, including the Limited Use requirements. Roughcut's use of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. Data is used only to provide the features described above.</p>
 
-<h2>Your choices</h2>
-<p>You can delete any summary from your library at any time, or remove the extension to delete everything stored in Chrome. To have the usage records tied to your install ID deleted, email <a href="mailto:support@rough-cut.in">support@rough-cut.in</a>.</p>
+<h2 id="choices">Your choices</h2>
+<p>You can delete any summary from your library at any time, or remove the extension to delete everything stored in Chrome. To delete your account and everything linked to it, email <a href="mailto:support@rough-cut.in">support@rough-cut.in</a> from the Google address you sign in with. We delete it within 30 days. If you bought a plan, we also pass your request to Dodo Payments, who keep their own payment records as merchant of record.</p>
 
 <h2>Changes</h2>
 <p>If this policy changes in a way that affects what we collect, we'll update the date above and describe the change here.</p>
+<p>9 November 2026: Roughcut now asks you to sign in with Google before your first video, so every user has an account. Free videos are counted per Google account instead of per install, and we no longer store a hash of your network address. We deleted the records the old setup kept: free-video counts per install, network address hashes, and videos recorded against an install instead of an account.</p>
 
 </div></main>
 <footer><div class="wrap">

@@ -17,6 +17,10 @@
 # prints first. Our privacy policy promises completion within 30 days. The
 # person can sign in again afterwards and start fresh; the tombstone blocks
 # their old tokens, not them.
+#
+# Their free-video count goes too, because its key holds the raw uid. Signing
+# in again in the same month therefore starts them at 3 free again. Deletion
+# is run by hand for one request at a time, so that is not a way to get more.
 set -euo pipefail
 uid="${1:?usage: delete-account.sh <google-uid>}"
 [[ "$uid" =~ ^[0-9]{10,30}$ ]] || { echo "uid must be Google's numeric sub" >&2; exit 1; }
@@ -31,6 +35,7 @@ npx wrangler d1 execute roughcut --remote --command "
   DELETE FROM balances  WHERE customer_id IN (SELECT customer_id FROM links WHERE uid = '$uid');
   DELETE FROM customers WHERE customer_id IN (SELECT customer_id FROM links WHERE uid = '$uid');
   DELETE FROM usage     WHERE key LIKE 'synthfail:u:$uid:%';
+  DELETE FROM usage     WHERE key LIKE 'free:u:$uid:%';
   DELETE FROM purchases WHERE uid = '$uid';
   DELETE FROM checkouts WHERE uid = '$uid';
   DELETE FROM unlocks   WHERE owner = 'u:$uid';

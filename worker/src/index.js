@@ -19,13 +19,13 @@ const GEMINI_TIMEOUT_MS = 120000;
 const CACHE_VERSION = 'v4';
 
 // Credits are the unit people buy. One credit covers a video up to 15
-// minutes; anything longer costs two. Free users get a few each month.
+// minutes; anything longer costs two. Every Google account gets a few free each
+// calendar month (UTC). Counting them per account rather than per browser is
+// what stops a reinstall from minting a fresh allowance, so nothing caps free
+// use per network: that cap mostly refused real people sharing an office or a
+// mobile carrier's address. The edge throttle bounds floods and DAILY_CALL_CAP
+// bounds spend.
 const FREE_CREDITS = 3;
-// One network (an IPv4 address or an IPv6 /64) shares this many free credits a
-// month. It stops one person reinstalling for fresh credits, but mobile
-// carriers and offices put many real people behind one address, so it is sized
-// for about 20 people. DAILY_CALL_CAP is the spend backstop, not this.
-const IP_CREDITS = FREE_CREDITS * 20;
 const LONG_VIDEO_SECONDS = 900;
 const creditsFor = (sec) => (Number.isFinite(sec) && sec > LONG_VIDEO_SECONDS ? 2 : 1);
 
@@ -116,9 +116,13 @@ const ANALYSIS_SCHEMA = {
 const ANALYZE_PATHS = new Set(['/v1/analyze', '/v1/summarize', '/v1/chapters', '/v1/clips']);
 const APP_PATHS = new Set([...ANALYZE_PATHS, '/v1/synthesize', '/v1/account', '/v1/checkout', '/v1/portal', '/v1/auth/session']);
 
-// Paying is the only thing sign-in is required for. Everywhere else a token we
-// cannot verify is treated as no token at all, so a lapsed Google session never
-// costs anyone the free videos they can have without signing in.
+// Everything that spends a credit, free or paid, needs a Google session,
+// because free videos are counted per account. A token we cannot verify counts
+// as no token, so a lapsed session is asked to sign in again. SIGNIN_REQUIRED
+// rather than AUTH_REQUIRED, because the extension reads AUTH_REQUIRED as
+// "sign in to buy".
+const SIGNIN_PATHS = new Set([...ANALYZE_PATHS, '/v1/synthesize']);
+// Paying needs a session too.
 const AUTH_PATHS = new Set(['/v1/checkout', '/v1/portal']);
 const ADMIN_PATHS = new Set(['/admin', '/admin/stats', '/admin/count', '/admin/trial', '/admin/dodo-check', '/admin/dodo-lookup']);
 
@@ -178,9 +182,9 @@ export default {
     if (!allowedOrigin(origin, env)) return json({ error: 'FORBIDDEN_ORIGIN' }, 403, origin, env);
 
     const clientIp = request.headers.get('CF-Connecting-IP');
-    // Cloudflare's edge always sets this. Its absence means we cannot attribute
-    // the request to anyone, and bucketing those together under one key would
-    // hand every such caller a shared, unbounded allowance.
+    // Cloudflare's edge always sets this. Its absence leaves the edge throttle
+    // nothing to key on, and lumping every such caller under one key would let
+    // any one of them throttle all the others.
     if (!clientIp) return json({ error: 'MISSING_CLIENT_IP' }, 400, origin, env);
 
     // Keyed on the network, not the address: one IPv6 household holds a whole
@@ -197,9 +201,21 @@ export default {
     }
 
     try {
-      const who = await identify(env, installId, clientIp, auth.bearer(request));
+      const who = await identify(env, installId, auth.bearer(request));
       if (AUTH_PATHS.has(url.pathname) && !who.uid) {
         return json({ error: who.authExpired ? 'AUTH_EXPIRED' : 'AUTH_REQUIRED' }, 401, origin, env);
+      }
+      // Before any handler, so a signed-out call costs no D1 ownership read and
+      // no Gemini countTokens call. authExpired is at the top level because that
+      // is where the extension looks before dropping a dead token, and the
+      // account corrects a signedIn: true cached from a reply that landed after
+      // the person signed out.
+      if (SIGNIN_PATHS.has(url.pathname) && !who.uid) {
+        // Asking for a sign-in that cannot succeed would send the person round a
+        // Google window that never works.
+        if (!auth.signInConfigured(env)) return json({ error: 'SIGNIN_UNAVAILABLE', charged: 0 }, 503, origin, env);
+        return json({ error: 'SIGNIN_REQUIRED', authExpired: who.authExpired, accountDeleted: who.deleted, charged: 0, account: signedOutSummary(who) },
+          401, origin, env);
       }
       switch (url.pathname) {
         case '/v1/auth/session': return await handleAuthSession(body, env, origin, who);
@@ -237,31 +253,45 @@ const CLAIM_TTL_MS = 4 * 60 * 1000;
 // the model always declines is a loop: charge, fail, refund, repeat.
 const FAIL_TTL = 6 * 60 * 60;
 
-// The raw install id can now spend credits someone paid for, so it is never
-// stored. Everything keys on a salted hash of it.
-async function identify(env, installId, clientIp, token) {
+// How old an account's last_seen_at may get before a request rewrites it.
+const ACCOUNT_SEEN_REFRESH_MS = 60 * 60 * 1000;
+
+// The raw install id is chosen by the client and never stored. Its salted hash
+// only scopes checkout bookkeeping (reusing a session, the per-browser checkout
+// limit, the "didn't go through" notice) and the one-time carry-over of a
+// browser's old unlocks at sign-in. Credits key on the Google account.
+async function identify(env, installId, token) {
   const install = await digest(env, 'install', installId);
   let session = token ? await auth.readSession(env, token) : null;
   // A deleted account's still-valid tokens must not recreate it on the next
   // request. Treating the token as expired makes the extension drop it and
-  // carry on anonymously, which is what the person asked for.
+  // treat the person as signed out, which is what they asked for. It is also
+  // reported as a deletion, because a lapsed session is renewed silently and
+  // a deleted account must only come back through a sign-in someone chose.
+  let deleted = false;
   if (session) {
     const gone = await env.DB.prepare('SELECT 1 FROM deleted_accounts WHERE uid_hash = ?')
       .bind(await sha256Hex(session.uid)).first().catch(() => null);
-    if (gone) session = null;
+    if (gone) { session = null; deleted = true; }
   }
   const uid = session ? session.uid : null;
 
   let customer = null;
   if (uid) {
-    // Written on every verified request, so there is an account record to
-    // answer a deletion request against, and so the address on a receipt stays
-    // current if they change it with Google.
+    // Kept so there is an account record to answer a deletion request against,
+    // and so the address on a receipt stays current if they change it with
+    // Google. Every free video and every popup open is a signed-in request
+    // now, so an existing row is rewritten only when last_seen_at is over an
+    // hour old or the address changed, not on every call. A missing row is
+    // always inserted. A null address never counts as a change: it never
+    // overwrites the stored one.
     const now = Date.now();
     await env.DB.prepare(
       `INSERT INTO accounts (uid, email, created_at, last_seen_at) VALUES (?1, ?2, ?3, ?3)
-       ON CONFLICT(uid) DO UPDATE SET email = COALESCE(?2, accounts.email), last_seen_at = ?3`
-    ).bind(uid, session.email, now).run().catch(e => console.error('account upsert failed', e && e.message));
+       ON CONFLICT(uid) DO UPDATE SET email = COALESCE(?2, accounts.email), last_seen_at = ?3
+       WHERE accounts.last_seen_at < ?4 OR (?2 IS NOT NULL AND accounts.email IS NOT ?2)`
+    ).bind(uid, session.email, now, now - ACCOUNT_SEEN_REFRESH_MS).run()
+      .catch(e => console.error('account upsert failed', e && e.message));
     const row = await env.DB.prepare('SELECT customer_id FROM links WHERE uid = ?').bind(uid).first();
     customer = row ? row.customer_id : null;
   }
@@ -270,40 +300,33 @@ async function identify(env, installId, clientIp, token) {
     install,
     uid,
     email: session ? session.email : null,
-    // A token that was sent but did not verify: the request still proceeds as
-    // anonymous, and the reply says so, so the extension can offer to sign in
-    // again instead of silently showing someone a stranger's balance.
+    // A token that was sent but did not verify: expired, signed with a secret
+    // we no longer use, or tombstoned. The caller is signed out from here on,
+    // and the reply says so, so the extension drops the token and offers to
+    // sign in again instead of silently showing someone a stranger's balance.
     authExpired: Boolean(token && !session),
+    deleted,
     customer,
-    ipKey: `ip:${await hashIp(clientIp, env)}`,
   };
 }
 
-const freeKey = (who) => `free:${who.install}`;
+// The raw uid, like the u: owners in unlocks and synthfail keys. Only ever
+// called with a uid: without one, free:u:null would be a single allowance
+// shared by everyone signed out.
+const freeKey = (who) => `free:u:${who.uid}`;
 
 // Prefixed so the two namespaces can never be confused, and so an account's
-// unlocks can be found and moved as a set.
+// unlocks can be found and moved as a set. Only accounts gain unlocks now (the
+// router refuses signed-out analysis); i: rows predate that.
 const ownerOf = (who) => (who.uid ? `u:${who.uid}` : `i:${who.install}`);
 
 // Free credits go first because they expire at the end of the month and paid
 // ones do not. A video is never split across the two.
 async function charge(env, who, n, reqId, meta) {
-  const used = await reserve(env, freeKey(who), FREE_CREDITS, n);
-  if (used !== null) {
-    let ipOk;
-    try {
-      ipOk = await reserve(env, who.ipKey, IP_CREDITS, n) !== null;
-    } catch (err) {
-      await release([() => refund(env, freeKey(who), n)]);
-      throw err;
-    }
-    if (ipOk) return { source: 'free', n };
-    await refund(env, freeKey(who), n);
-    // Deliberately not LIMIT_REACHED: this caller's own quota is untouched,
-    // they just share an egress IP with heavy neighbours. Reporting it as a
-    // spent free tier shows a first-time user on office NAT a paywall.
-    if (!who.customer) return { error: 'RATE_LIMITED_NETWORK' };
-  }
+  // The router already refuses signed-out callers; this is the backstop for a
+  // route that skips it.
+  if (!who.uid) return { error: 'SIGNIN_REQUIRED' };
+  if (await reserve(env, freeKey(who), FREE_CREDITS, n) !== null) return { source: 'free', n };
   if (!who.customer) return { error: 'LIMIT_REACHED' };
 
   const r = await dodo.debit(env, who.customer, n, `debit:${reqId}`, meta);
@@ -321,7 +344,7 @@ async function charge(env, who, n, reqId, meta) {
 async function uncharge(env, who, c, n, reqId, tag) {
   if (!c || n <= 0) return;
   if (c.source === 'free') {
-    await release([() => refund(env, freeKey(who), n), () => refund(env, who.ipKey, n)]);
+    await release([() => refund(env, freeKey(who), n)]);
     return;
   }
   const key = `${tag}:${reqId}`;
@@ -350,7 +373,6 @@ async function settle(env, who, c, actual, reqId) {
     const extra = actual - c.n;
     if (c.source === 'free') {
       if (await reserve(env, freeKey(who), FREE_CREDITS, extra) === null) return c;
-      await reserve(env, who.ipKey, IP_CREDITS, extra);
       return { ...c, n: actual };
     }
     const r = await dodo.debit(env, who.customer, extra, `extra:${reqId}`, null);
@@ -389,18 +411,47 @@ async function readBalance(env, customer) {
   return row ? row.balance : null;
 }
 
+// What a caller with no verified session is told, by /v1/account and by the
+// sign-in gate. Built without touching D1, so a signed-out popup open costs
+// nothing. `free` is what every account starts the month with: it stays a
+// number because the extension ignores an account without one, and the
+// extension shows it as an offer, never a balance, while signedIn is false.
+function signedOutSummary(who) {
+  return {
+    free: FREE_CREDITS,
+    freeLimit: FREE_CREDITS,
+    resetsOn: nextMonthStart(),
+    signedIn: false,
+    signInRequired: true,
+    email: null,
+    // The extension sent a session we could not verify: the cue to drop it
+    // and offer signing in again.
+    authExpired: Boolean(who.authExpired),
+    // The token was refused because its account was deleted: the extension
+    // must not renew it silently.
+    accountDeleted: Boolean(who.deleted),
+    linked: false,
+    paid: null,
+    checkout: null,
+  };
+}
+
 async function accountSummary(env, who, { full = false, paid } = {}) {
+  if (!who.uid) return signedOutSummary(who);
   const row = await env.DB.prepare('SELECT count FROM usage WHERE key = ?')
     .bind(`${freeKey(who)}:${monthKey()}`).first();
   const out = {
     free: Math.max(0, FREE_CREDITS - (row ? row.count : 0)),
     freeLimit: FREE_CREDITS,
     resetsOn: nextMonthStart(),
-    signedIn: Boolean(who.uid),
+    signedIn: true,
+    // Stated rather than left out: the extension merges each summary over the
+    // last, so a signed-out reply's true would otherwise outlive the sign-in.
+    signInRequired: false,
     email: who.email || null,
-    // The extension sent a session we could not verify. Nothing is refused
-    // over it, but it is the cue to offer signing in again.
-    authExpired: Boolean(who.authExpired),
+    // A uid only comes from a session that verified.
+    authExpired: false,
+    accountDeleted: false,
     linked: Boolean(who.customer),
     // null means "unchanged or unknown": the extension keeps its last figure
     // rather than flashing a zero at someone who has credits.
@@ -410,9 +461,14 @@ async function accountSummary(env, who, { full = false, paid } = {}) {
   // A checkout Dodo reported as failed in the last half hour, so the
   // extension can say "didn't go through" instead of waiting on a payment
   // that is never coming. A later success clears it (see linkFromPayment).
-  const last = await env.DB.prepare('SELECT failed_at FROM checkouts WHERE install = ? ORDER BY created_at DESC LIMIT 1')
-    .bind(who.install).first();
-  if (last && last.failed_at && Date.now() - last.failed_at < CHECKOUT_REUSE_MS) out.checkout = 'failed';
+  // Scoped to the account as well as the browser, so a second account on a
+  // shared browser is never told about the first one's payment.
+  const last = await env.DB.prepare(
+    'SELECT failed_at FROM checkouts WHERE install = ?1 AND uid = ?2 ORDER BY created_at DESC LIMIT 1'
+  ).bind(who.install, who.uid).first();
+  // Always stated: the extension merges each summary over the last, so a
+  // failure left out once a retry starts would otherwise stay on screen.
+  out.checkout = last && last.failed_at && Date.now() - last.failed_at < CHECKOUT_REUSE_MS ? 'failed' : null;
   if (full && who.customer) {
     const cust = await env.DB.prepare('SELECT plan, status, renews_at FROM customers WHERE customer_id = ?')
       .bind(who.customer).first();
@@ -486,7 +542,7 @@ async function recordCredits(env, c) {
 }
 
 const chargeStatus = (code) =>
-  code === 'BILLING_UNAVAILABLE' ? 503 : code === 'RATE_LIMITED_NETWORK' ? 429 : 402;
+  code === 'BILLING_UNAVAILABLE' ? 503 : code === 'SIGNIN_REQUIRED' ? 401 : 402;
 
 // Length of video Gemini actually watched, from its own token counts. Audio
 // is billed at a fixed rate per second; frames at a fixed rate per frame.
@@ -597,7 +653,9 @@ async function handleAnalyze(body, env, ctx, origin, who) {
   try {
     outcome = await produce(env, ctx, {
       videoId, cacheKey, inflightKey, failKey, spans, hintSec, cached, measuredSec,
-      pool: c ? c.source : (who.customer ? 'paid' : 'free'),
+      // A customer's call draws on the paid budget even when it spends a
+      // free credit, so free-tier traffic can never lock a paying customer out.
+      pool: who.customer ? 'paid' : (c ? c.source : 'free'),
     });
   } catch (err) {
     if (c) {
@@ -794,7 +852,7 @@ async function handleSynthesize(body, env, origin, who) {
   const meter = { in: 0, out: 0 };
   let billed = false;
   try {
-    const cap = await reserveDaily(env, day, c.source);
+    const cap = await reserveDaily(env, day, who.customer ? 'paid' : c.source);
     if (cap !== true) throw upstreamError('CAPACITY', false);
     let out;
     try {
@@ -918,15 +976,24 @@ async function handleAuthSession(body, env, origin, who) {
      ON CONFLICT(uid) DO UPDATE SET email = COALESCE(?2, accounts.email), last_seen_at = ?3`
   ).bind(r.uid, r.email, now).run();
 
-  // Videos unlocked before signing in were paid for by this browser, so they
-  // move to the account once and then travel with it. Copied rather than read
-  // through, because reading the install's unlocks forever would show every
-  // later user of a shared browser what the first one had unlocked.
+  // Videos this browser unlocked back when free videos needed no sign-in move
+  // to the first account that signs in here, once, and then travel with it.
+  // Moved, not copied: copies went to every later account on a shared browser,
+  // showing each what the first one had unlocked. The source is named as the
+  // install, never ownerOf(who): someone already signed in as one account who
+  // signs in as another must not hand the first account's unlocks over.
+  // Nothing creates install-owned unlocks any more, and migrations/0008 clears
+  // the old ones, so this only finds rows in a database that predates it. One
+  // batch, so the copy and the delete land together or not at all.
   const signed = { ...who, uid: r.uid };
-  await env.DB.prepare(
-    `INSERT OR IGNORE INTO unlocks (owner, video_id, credits, created_at, pending)
-     SELECT ?1, video_id, credits, created_at, pending FROM unlocks WHERE owner = ?2 AND pending = 0`
-  ).bind(ownerOf(signed), ownerOf(who)).run().catch(e => console.error('unlock carry-over failed', e && e.message));
+  const legacyOwner = `i:${who.install}`;
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO unlocks (owner, video_id, credits, created_at, pending)
+       SELECT ?1, video_id, credits, created_at, pending FROM unlocks WHERE owner = ?2 AND pending = 0`
+    ).bind(ownerOf(signed), legacyOwner),
+    env.DB.prepare('DELETE FROM unlocks WHERE owner = ?1 AND pending = 0').bind(legacyOwner),
+  ]).catch(e => console.error('unlock carry-over failed', e && e.message));
 
   const token = await auth.mintSession(env, r.uid, r.email);
   const link_ = await env.DB.prepare('SELECT customer_id FROM links WHERE uid = ?').bind(r.uid).first();
@@ -1058,6 +1125,12 @@ async function maintenance(env) {
   // policy promises that nothing of the person remains.
   await env.DB.prepare('DELETE FROM deleted_accounts WHERE deleted_at < ?').bind(now - 60 * 86400000).run()
     .catch(e => console.error('tombstone prune failed', e && e.message));
+  // Every usage row is a counter for one month (reserve() suffixes the month,
+  // synthfail keys the day too), so nothing reads a row a month after its
+  // last write. Free counts are keyed on raw Google account IDs, and the
+  // privacy policy says they go about two months after their last update.
+  await env.DB.prepare('DELETE FROM usage WHERE updated_at < ?').bind(now - 62 * 86400000).run()
+    .catch(e => console.error('usage prune failed', e && e.message));
 }
 
 // ── Gemini ───────────────────────────────────────────────────────────────────
@@ -1367,10 +1440,12 @@ async function dodoCheck(env) {
 }
 
 async function statsJson(env) {
-  const [daily, installs] = await Promise.all([
+  // Signed-in accounts with a free count this month. The old per-install keys
+  // (free:<hash>) do not match, so the cut-over month is not counted twice.
+  const [daily, freeUsers] = await Promise.all([
     env.DB.prepare(`SELECT day, calls, paid_calls, hits, in_tokens, out_tokens, free_credits, paid_credits
                     FROM daily_spend ORDER BY day DESC LIMIT 400`).all(),
-    env.DB.prepare("SELECT COUNT(*) AS n FROM usage WHERE key LIKE 'free:%' AND key LIKE '%' || ?1").bind(monthKey()).first(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM usage WHERE key LIKE 'free:u:%' AND key LIKE '%' || ?1").bind(monthKey()).first(),
   ]);
 
   const rows = (daily.results || []).map(r => {
@@ -1388,7 +1463,7 @@ async function statsJson(env) {
 
   return new Response(JSON.stringify({
     today: { ...today, cap: (dailyCap(env, 'free') || 0) + (dailyCap(env, 'paid') || 0) },
-    month: { key: monthKey(), installs: installs ? installs.n : 0, cost: sum(month, 'cost') },
+    month: { key: monthKey(), freeUsers: freeUsers ? freeUsers.n : 0, cost: sum(month, 'cost') },
     allTime: { calls: sum(rows, 'calls'), hits: sum(rows, 'hits'), cost: sum(rows, 'cost') },
     daily: rows.slice(0, 30),
     freeCredits: FREE_CREDITS,
@@ -1534,21 +1609,17 @@ async function sha256Hex(value) {
   return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
+// IP_SALT is a historical name. It salts install hashes and synthesis fail
+// keys; no IP address is hashed or stored.
 async function digest(env, purpose, value) {
   const data = new TextEncoder().encode(`${env.IP_SALT || 'salt'}:${purpose}:${value}`);
   const d = await crypto.subtle.digest('SHA-256', data);
   return [...new Uint8Array(d)].slice(0, 16).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-// Raw IPs are never stored — only a salted hash, and only as a rate-limit key.
-async function hashIp(ip, env) {
-  const data = new TextEncoder().encode(`${env.IP_SALT || 'salt'}:${ipBucket(ip)}`);
-  const d = await crypto.subtle.digest('SHA-256', data);
-  return [...new Uint8Array(d)].slice(0, 12).map(b => b.toString(16).padStart(2, '0')).join('');
-}
-
-// ISPs delegate a whole /64 to a single customer, so keying on the full IPv6
-// address let one household mint unlimited fresh quota buckets for free.
+// ISPs delegate a whole /64 to a single customer, so keying the edge throttle
+// on the full IPv6 address would let one household step past it address by
+// address.
 function ipBucket(ip) {
   if (!ip.includes(':')) return ip;
   const bare = ip.split('%')[0];

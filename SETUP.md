@@ -3,8 +3,9 @@
 Everything here has to happen in this order. The order is not a preference —
 each step produces a value the next one needs.
 
-The free tier works today without any of it. **Paying does not work until steps
-1–4 are done**, because the extension has no Google client to sign in against.
+**No video runs until steps 1 to 4 are done**, free or paid. Every video needs
+a Google sign-in, and until then the extension has no Google client to sign in
+against: the panel says sign-in isn't set up, and only saved summaries open.
 
 ---
 
@@ -64,6 +65,9 @@ npx wrangler deploy
 Deploying after approval instead of before leaves a window where live users get
 403.
 
+If this is the first deploy of the Worker that requires sign-in for every
+video, run *Migration, once* (under Operations, at the end) right after it.
+
 ---
 
 ## 3. Create the Google OAuth client
@@ -81,7 +85,7 @@ cannot be done first.
    advice has been dead since 2019.
 2. On [Data Access](https://console.cloud.google.com/auth/scopes), add only
    `openid` and `.../auth/userinfo.email`. Nothing else, and this matters more
-   than it looks — see step 5.
+   than it looks — see step 6 below.
 3. On [Clients](https://console.cloud.google.com/auth/clients) → **Create
    client** → application type **Web application**.
    - Not "Chrome Extension". That type exists only for a different API and has
@@ -96,16 +100,48 @@ cannot be done first.
    in [`src/lib/auth.js`](src/lib/auth.js) produces a URL ending in `/google`.
    Add a second URI for your unpacked dev id if you did not pin the key in
    step 1. Leave **Authorized JavaScript origins** empty.
-5. Leave the publishing status on **Testing**. Normally that would be a trap
-   — a 100-user cap, consent expiring after 7 days, a warning screen — but
-   Google documents an explicit exception for an app requesting only name,
-   email and profile: those users need not be listed, see no warning, and
-   their authorizations do not expire. The carve-out is keyed to the *scopes*,
-   not to the status, which is why step 2 matters: add one other scope and all
-   three restrictions come back at once, looking exactly like your own session
-   handling breaking.
-6. Copy the **Client ID**. Copy the **Client secret** now too — Google shows
+5. Copy the **Client ID**. Copy the **Client secret** now too — Google shows
    it once and thereafter only its last four characters.
+6. Set the publishing status to **In production**. On
+   [Audience](https://console.cloud.google.com/auth/audience), choose
+   **Publish app** and confirm. Every video now starts with a Google sign-in,
+   so this consent screen is the first thing every new user sees.
+   Google documents an exception for an app that requests only name, email and
+   profile: in Testing, its users need not be listed as test users, see no
+   warning, and keep their consent past 7 days. Do not rely on it. The
+   exception is keyed to the *scopes*, not to the status, so one extra scope
+   added later would bring back the 100-test-user cap, the warning screen and
+   the 7-day expiry for every new user at once, looking exactly like your own
+   session handling breaking. In production costs nothing here: `openid` and
+   `email` are non-sensitive scopes, so Google asks for no app verification
+   and shows no unverified-app warning. Step 2 still matters: a sensitive
+   scope would send the app through Google's verification review.
+7. **Verify the brand**, so the consent screen says Roughcut. Without brand
+   verification Google shows only your domain there, not the app name or logo.
+   - **Deploy the site first** (see *Publishing the site* in section 7, after
+     the migration in *Migration, once*). The check reads the live homepage
+     and privacy policy, and the policy must already say that every user signs
+     in. So this step can wait until the rest of this guide is done, but it
+     must be finished before you submit (section 8).
+   - On [Branding](https://console.cloud.google.com/auth/branding), set the
+     app name **Roughcut**, the user support email, the app homepage
+     `https://rough-cut.in`, the privacy policy `https://rough-cut.in/privacy`
+     and the terms of service `https://rough-cut.in/terms`. The support email
+     dropdown lists only the Google account you are signed in with and Google
+     Groups you manage.
+   - Under **Authorized domains**, add `rough-cut.in`. Google also wants
+     redirect URI domains authorized; the redirect host is
+     `<extension-id>.chromiumapp.org`, which is Chrome's and cannot be verified
+     by you. If the console asks for it, add the domain it names, and do not
+     change the client type to get around it (see step 3). Only
+     `rough-cut.in`, which hosts the homepage and policies, needs verifying.
+   - Prove you own `rough-cut.in` in
+     [Google Search Console](https://search.google.com/search-console), signed
+     in with a Google account that is an owner or editor of this Cloud project.
+   - Back on Branding, choose **Verify Branding**. It usually completes in a
+     few minutes. When the status reads **Ready to publish**, choose
+     **Publish branding** within 7 days, or the result lapses and you verify
+     again.
 
 Then put the client ID into [`src/lib/auth.js`](src/lib/auth.js):
 
@@ -123,9 +159,11 @@ Both copies are needed, and they are needed for different reasons. The
 extension's copy builds the Google URL a person is sent to. The Worker's copy
 is sent in the token exchange and is what an id token's `aud` claim is checked
 against — without it, a token minted for any other application would be
-accepted. **Set only one and sign-in does not start at all**: the Worker treats
-a missing client ID as "sign-in not configured" and every checkout comes back
-`SIGNIN_UNAVAILABLE`.
+accepted. **Set only one and sign-in does not start at all.** Without the
+Worker's copy, the Worker treats sign-in as not configured and every video and
+every checkout comes back `SIGNIN_UNAVAILABLE`. Without the extension's copy,
+the panel says sign-in isn't set up and never calls the Worker. Either way
+nobody can use the product.
 
 A client ID is public and belongs in both. A client secret belongs in neither
 — that is why the token exchange happens on the Worker, against a value set in
@@ -157,8 +195,13 @@ it straight in, so the value never appears on screen:
 openssl rand -base64 48 | npx wrangler secret put SESSION_SECRET
 ```
 
+Until the client ID and both secrets are in place, the Worker treats sign-in as
+not configured and answers every video with `SIGNIN_UNAVAILABLE`, exactly as if
+the client ID were missing.
+
 **Never change `SESSION_SECRET` after launch.** Rotating it signs out every
-customer at once; they can sign back in, but it is a bad day.
+user at once, free and paid, and nobody can run a video until they sign in
+again. They can, but it is a bad day.
 
 ---
 
@@ -220,15 +263,23 @@ apply again if it ever went back in.
 
 ## 7. Fill in the store listing's privacy fields
 
-The extension now collects an email address, so the dashboard's **Privacy
-practices** tab must say so. A mis-declared form is a rejection, not a nit.
+Every user now signs in before their first video, so the extension collects
+an email address and a Google account ID from everyone, and the dashboard's
+**Privacy practices** tab must say so. A mis-declared form is a rejection, not
+a nit. `store/listing.md` has the exact text.
 
 - **Privacy policy URL**: `https://rough-cut.in/privacy`
-- Declare collection of **personally identifiable information** (email address)
-  and **website content** (the YouTube URL sent for analysis)
+- Declare collection of **personally identifiable information** (the email
+  address and Google account ID of every user) and **website content** (the
+  ID of each video sent for analysis, and the titles and summaries sent to
+  Combine)
+- Leave **Location** unticked. The IP address is used only by Cloudflare's
+  rate limiter and is not stored, not even as a hash, once the new Worker is
+  deployed and *Migration, once* has run.
 - Write a one-line justification for each permission: `storage` (the library),
   `scripting` (show the panel in tabs already open at install),
-  `unlimitedStorage` (the library grows), `identity` (sign in to buy)
+  `unlimitedStorage` (the library grows), `identity` (sign in with Google
+  before the first video)
 - The form asks separately about the two **host permissions**:
   `https://www.youtube.com/*` (the panel lives on watch pages and reads the
   replay graph YouTube draws there) and
@@ -236,6 +287,9 @@ practices** tab must say so. A mis-declared form is a rejection, not a nit.
 - **Single purpose**, one sentence: *Summarizes the YouTube video you are
   watching into key takeaways, clickable chapters and clip suggestions.*
 - Certify the three Limited Use statements
+- Fill in the **test instructions** with the block in `store/listing.md`.
+  Reviewers now meet the sign-in on their first video, so tell them any
+  Google account works and that no purchase is needed.
 
 ### The Store listing tab, which is a separate rejection
 
@@ -244,7 +298,7 @@ The Submit button stays disabled until the listing has **at least one 1280×800
 card in search results. Both now exist: four 1280×800 frames captured from the
 real extension in `store/screenshots/`, and `store/promo-tile-440x280.png`. The
 detailed description, single-purpose line and every permission justification are
-in `store/listing.md`, ready to paste; the 120-character summary in
+in `store/listing.md`, ready to paste; the 125-character summary in
 `manifest.json` is what the dashboard shows as the short one.
 
 ### Publishing the site
@@ -258,7 +312,9 @@ cd site && npx wrangler deploy
 
 Run that after any edit under `site/public/`. The privacy URL above, the
 `/thanks` return page, and the three policy links inside the extension all point
-at this deployment.
+at this deployment. Deploy it before brand verification (step 3.7) and before
+you submit, because both Google's check and the store reviewer read the live
+privacy page, and it must already say that every user signs in.
 
 ---
 
@@ -269,9 +325,10 @@ a build-time constant: esbuild inlines it, so the zip carries whatever
 `src/lib/auth.js` held when it was built. The zip uploaded in step 1 was built
 before the client existed, so it has an empty one — correct then, fatal now.
 
-Review does not test sign-in. Submit that first zip and you get an approved,
-live listing on which every plan click dies inside the extension before it ever
-reaches the Worker. Nobody can buy anything, and no customer will tell you why.
+Submit that first zip and nobody can run a single video, free or paid: the
+panel says sign-in isn't set up, and nothing reaches the Worker. Reviewers see
+that too, so expect a rejection rather than a silent approval, and a lost
+review cycle.
 
 ```bash
 npm run package
@@ -293,16 +350,27 @@ Non-zero. Then upload the new zip over the draft, and only then submit.
 
 With the published ID allowlisted and the Worker deployed:
 
-1. Load the unpacked extension, open a YouTube video, run one summary.
-   No `FORBIDDEN_ORIGIN`.
-2. Click a plan. A Google account chooser appears, then Dodo's checkout.
+1. Load the unpacked extension, open a YouTube video and press Summarize.
+   The panel asks you to sign in; a Google account chooser appears, and after
+   it the summary runs and the panel shows 2 of 3 free (on an account that has
+   not used any this month). No `FORBIDDEN_ORIGIN`.
+2. Click a plan. Dodo's checkout opens without another sign-in, because you
+   are already signed in.
 3. Pay with the India test card `4576 2389 1277 1450`, `06/32`, `123`.
    Do this **before** step 6 switches `DODO_MODE` to `"live"` — test cards are
    refused in live mode, so once you have cut over, this check can no longer be
    run at all. Check the webhook endpoint registered in *test* mode is
    `/v1/dodo/webhook` too; an earlier draft of this guide gave the wrong path.
-4. Sign in on a **second browser profile** and confirm the plan is there.
-   That is the whole point of this change, and the only way to know it works.
+4. Sign in on a **second browser profile** with the same Google account.
+   Confirm the plan is there and that the free count matches the first
+   profile (2 of 3 free, not a fresh 3 of 3). Free videos belong to the
+   account, and this is the only way to know that works.
+5. Sign in with a Google account that is **not** the project owner and is not
+   listed anywhere in the Cloud console. It must go straight through. An
+   "Access blocked" page or an unverified-app warning means the publishing
+   status or the scopes are wrong (steps 3.2 and 3.6). The consent screen
+   should say Roughcut; if it shows only the domain, brand verification
+   (step 3.7) is not published yet.
 
 ---
 
@@ -329,20 +397,29 @@ intact at Dodo. From `worker/`:
 npm run db:backup
 ```
 
-writes `backups/roughcut-<date>.sql` (git-ignored — it contains email
-addresses). Run it before any migration (0007 is the one pending today) and
+writes `backups/roughcut-<date>.sql` (git-ignored, because it contains email
+addresses). Run it before any migration (0007 and 0008 are pending today) and
 after the first real purchases.
 
-**Migration, once.** Before deploying the Worker that carries the tombstone
-check, from `worker/`:
+**Migration, once.** Right after the first deploy of the Worker that requires
+sign-in, and before you deploy the site, from `worker/`:
 
 ```bash
 npm run db:backup && npm run db:migrate
 ```
 
-That applies `migrations/0007_deleted_accounts.sql` — the table
-`scripts/delete-account.sh` writes and `identify()` reads. Without it the delete
-script fails on its first statement with `no such table`, and nothing is deleted.
+That applies two files, both safe to run again:
+
+- `migrations/0007_deleted_accounts.sql`, the table
+  `scripts/delete-account.sh` writes and `identify()` reads. Without it the
+  delete script fails on its first statement with `no such table`, and
+  nothing is deleted.
+- `migrations/0008_signin_free.sql`, which deletes what the old free model
+  left in D1: free-video counts per install, network-address hashes, and
+  unlocks owned by an install rather than an account. Run it after the deploy,
+  not before: until the new Worker is live, the old one keeps writing those
+  rows. The privacy policy says none of them are stored, so it must have run
+  before that page goes live.
 
 **Deleting an account.** The privacy policy promises deletion within 30 days of
 a request to support@. From `worker/`:
@@ -354,12 +431,21 @@ scripts/delete-account.sh <google-uid>
 It prints the Dodo customer id first — Dodo holds the buyer's name and payment
 records as merchant of record, so the request must go to them too — then
 removes every row and tombstones a hash of the uid so a still-valid session
-token cannot recreate the account. A fresh Google sign-in lifts the tombstone —
-it blocks old tokens, not the person — and tombstones expire after 60 days.
+token cannot recreate the account. A fresh Google sign-in lifts the tombstone
+(it blocks old tokens, not the person), and tombstones expire after 60 days.
+The rows include the account's free-video count, so someone who signs in again
+in the same month starts with 3 free videos.
 
 **Spend ceiling.** `DAILY_CALL_CAP` in `wrangler.toml` is the most free Gemini
 calls the Worker will make in a day, and therefore the most the free tier can
 cost: roughly $0.06 a video, so 300 is about $18 a day worst case. Raise it as
 paying customers justify it, and keep a Google Cloud budget alert on the Gemini
 project as the backstop.
+
+Free videos are limited per Google account, and nothing limits how many
+accounts one person holds (the per-network cap is gone), so this cap is the
+only bound on total free spend. Someone with many accounts can use up the
+day's free budget for everyone. That shows up as free users seeing "Busy right
+now. Try again shortly." rather than as a bill; paid calls draw on
+`DAILY_PAID_CAP` and are not affected.
 

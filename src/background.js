@@ -37,17 +37,115 @@ async function handleMessage(msg) {
     // length itself and settles the credit afterwards.
     case 'SUMMARIZE_WITH_URL': return summarizeQueued(msg.videoId, msg.entry);
     case 'SYNTHESIZE':         return synthesize(msg.entries);
-    case 'GET_ACCOUNT':        return api.getAccount();
-    case 'REFRESH_ACCOUNT':    return api.refreshAccount();
+    case 'GET_ACCOUNT':        return accountView(await api.getAccount());
+    case 'REFRESH_ACCOUNT':    return accountView(await api.refreshAccount());
     case 'CHECKOUT':           return startCheckout(msg.plan);
     case 'OPEN_PORTAL':        return openPortal();
-    case 'SIGN_IN':            return auth.signIn({ interactive: true });
+    case 'SIGN_IN':            return ensureSignedIn();
+    case 'SIGN_IN_PENDING':    return Boolean(signingIn);
     case 'SIGN_OUT':           return auth.signOut();
     case 'OPEN_TAB':           return openHandoffTab(msg.url);
     case 'OPEN_PLANS':         return openPopupTab('plans');
     case 'OPEN_OPTIONS':       return openPopupTab('');
     default:                   throw new Error('UNKNOWN_MESSAGE_TYPE');
   }
+}
+
+// The stored account and the session token are two writes, and a worker
+// stopped between them leaves an account that says signed in with no token
+// behind it. The token decides, since it is what the server sees. Whether this
+// build can sign in at all travels along, so a page never offers a button that
+// can only fail.
+async function accountView(acct) {
+  const token = await api.getSession();
+  return { ...acct, signedIn: Boolean(acct && acct.signedIn && token), signInAvailable: auth.signInConfigured() };
+}
+
+// An extension API call resets the worker's idle timer, which otherwise ends
+// an idle worker after 30 seconds: a long video's request, or someone taking
+// their time on Google's account chooser, outlasts that.
+function keepAwake() {
+  const timer = setInterval(() => chrome.runtime.getPlatformInfo().catch(() => {}), 20000);
+  return () => clearInterval(timer);
+}
+
+// One Google window at a time. The sidebar, the popup and a checkout can all
+// ask at once, and each would otherwise open its own; every caller shares the
+// one that is open.
+let signingIn = null;
+let renewing = null;
+
+function ensureSignedIn() {
+  if (!signingIn) signingIn = signInOnce().finally(() => { signingIn = null; });
+  return signingIn;
+}
+
+async function signInOnce() {
+  if (renewing) {
+    const renewed = await renewing;
+    if (renewed && renewed.ok) return renewed;
+  }
+  if (await api.getSession()) {
+    let acct = await api.getAccount();
+    // A token whose account record says signed out is a write the worker never
+    // finished. The server settles which half is true; if it refuses the
+    // token, post() drops it and this falls through to asking.
+    if (!acct.signedIn) acct = await api.refreshAccount();
+    if (await api.getSession()) return { ok: true, email: acct.email || null };
+  }
+  if (!auth.signInConfigured()) return { error: 'SIGNIN_UNAVAILABLE' };
+  // The server refused a session this browser held, so this person has signed
+  // in before. Their Google session usually outlives ours: try without a
+  // window first. Called directly, not through renewSilently(), which would
+  // hand back this very promise.
+  if ((await api.getAccount()).renewHint && Date.now() - silentFailedAt > SILENT_RETRY_MS) {
+    const renewed = await trySilent();
+    if (renewed && renewed.ok) return renewed;
+  }
+  const release = keepAwake();
+  try {
+    return await auth.signIn({ interactive: true });
+  } finally {
+    release();
+  }
+}
+
+// Sessions last 60 days, and the Google session behind one usually outlives
+// it, so a refused token can most often be replaced without asking anyone.
+// Silent means no window: when Google wants a click this fails, and the
+// person is asked the normal way.
+function renewSilently() {
+  if (signingIn) return signingIn;
+  return trySilent();
+}
+
+// A refused run tries silently and then asks; the ask must not try silently a
+// second time straight after.
+const SILENT_RETRY_MS = 60 * 1000;
+let silentFailedAt = 0;
+function trySilent() {
+  if (!renewing) {
+    renewing = (async () => {
+      // Only the person whose session lapsed, and never a deleted account.
+      const hint = (await api.getAccount()).renewHint;
+      if (!hint) return { error: 'SIGNIN_FAILED' };
+      return auth.signIn({ interactive: false, loginHint: hint });
+    })()
+      .then((r) => { if (!r || !r.ok) silentFailedAt = Date.now(); return r; })
+      .finally(() => { renewing = null; });
+  }
+  return renewing;
+}
+
+// True when a call refused for an expired session is worth one more try. A
+// second refusal is the answer; nothing here loops.
+async function renewedAfter(res) {
+  if (!res || res.error !== 'SIGNIN_REQUIRED' || !res.authExpired || res.accountDeleted) return false;
+  // post() drops a refused token, so one that is present now was put there by
+  // a renewal that finished while this call was out.
+  if (await api.getSession()) return true;
+  const renewed = await renewSilently();
+  return Boolean(renewed && renewed.ok);
 }
 
 // Analyses in flight, for the popup. A run started from a tab's panel was
@@ -91,18 +189,20 @@ let inFlight = 0;
 let overlapped = false;
 
 async function analyzeTracked(videoId, opts, entry) {
+  // Every analysis needs a Google session. Without one nothing is shown as
+  // running and the server is not asked: it would only say the same thing.
+  if (!await api.getSession()) return { error: 'SIGNIN_REQUIRED', charged: 0 };
   await markRunning(videoId, entry, true);
   if (++inFlight > 1) overlapped = true;
-  // An extension API call resets the worker's idle timer; a long video's
-  // request runs past the 30 seconds Chrome otherwise allows an idle worker.
-  const keepAlive = setInterval(() => chrome.runtime.getPlatformInfo().catch(() => {}), 20000);
+  const release = keepAwake();
   let res;
   try {
     res = await api.analyze(videoId, opts);
+    if (await renewedAfter(res)) res = await api.analyze(videoId, opts);
     if (res && !res.error && res.summary) await keepResult(videoId, entry, res);
     return res;
   } finally {
-    clearInterval(keepAlive);
+    release();
     await markRunning(videoId, null, false);
     // A paid balance in a reply is the figure at the moment of that debit, so
     // when runs overlap the reply that lands last can carry the older, higher
@@ -130,7 +230,10 @@ async function summarizeQueued(videoId, entry) {
 // taking the reply with it, and the credit is spent either way. The result is
 // kept before replying so the popup can show it the next time it opens.
 async function synthesize(entries) {
-  const res = await api.synthesize(entries);
+  // A combine is charged like an analysis, so it needs the same session.
+  if (!await api.getSession()) return { error: 'SIGNIN_REQUIRED', charged: 0 };
+  let res = await api.synthesize(entries);
+  if (await renewedAfter(res)) res = await api.synthesize(entries);
   if (!res?.error && res?.synthesis) {
     const sources = (Array.isArray(entries) ? entries : [])
       .map(e => ({ videoId: e?.videoId, title: e?.title, channel: e?.channel }));
@@ -153,12 +256,14 @@ function isDodoUrl(raw) {
 }
 
 // Paying needs an account, because an entitlement has to belong to somebody
-// who can take it to their next browser. The sign-in happens here rather than
-// as a screen of its own: one click still gets them to the payment page.
+// who can take it to their next browser. Nearly everyone buying is signed in
+// already, since the free videos need it too; for anyone who is not, the
+// sign-in happens here rather than as a screen of its own, so one click still
+// gets them to the payment page.
 async function startCheckout(plan) {
   let res = await api.checkout(plan);
   if (res.error === 'AUTH_REQUIRED' || res.error === 'AUTH_EXPIRED') {
-    const signedIn = await auth.signIn({ interactive: true });
+    const signedIn = await ensureSignedIn();
     if (signedIn.error) return { error: signedIn.error };
     res = await api.checkout(plan);
   }
@@ -172,7 +277,7 @@ async function startCheckout(plan) {
 async function openPortal() {
   let res = await api.portal();
   if (res.error === 'AUTH_REQUIRED' || res.error === 'AUTH_EXPIRED') {
-    const signedIn = await auth.signIn({ interactive: true });
+    const signedIn = await ensureSignedIn();
     if (signedIn.error) return { error: signedIn.error };
     res = await api.portal();
   }

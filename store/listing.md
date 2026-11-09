@@ -7,7 +7,7 @@ Keep this file the single source so the listing and the product never drift.
 
 **Name** (from manifest): Roughcut — AI Video Summaries
 
-**Summary** (from manifest, 120 chars): the `description` field in `manifest.json`.
+**Summary** (from manifest, 125 chars, limit 132): the `description` field in `manifest.json`.
 
 **Category:** Productivity · **Language:** English
 
@@ -29,12 +29,14 @@ the popup — search it, group videos into collections, save videos to summarize
 later, or combine several summaries into one overview. Export anything as text or
 Markdown, or sync your whole library to a folder on your computer.
 
-Free: 3 videos a month. Paid plans from $5/month for 20 videos, or buy 20 once
-for $6 with no subscription. A video over 15 minutes counts as two. Sign in with
-Google and your plan follows you to any computer.
+Sign in with Google and get 3 free videos a month. Paid plans start at $5 a
+month for 20 videos, or buy 20 once for $6 with no subscription. A video over 15
+minutes counts as two. Your free videos and your plan follow your Google account
+to any computer.
 
 Roughcut never downloads, stores or redistributes video. Your library is stored
-only in Chrome. Read exactly what we collect at rough-cut.in/privacy.
+only in Chrome. Signing in shares only your Google account ID and email address
+with us. Read exactly what we collect at rough-cut.in/privacy.
 
 Not affiliated with YouTube or Google.
 ```
@@ -54,17 +56,35 @@ Summarizes the YouTube video you are watching into key takeaways, clickable chap
 ```
 
 **Permission justifications**
-- `storage` — keeps your library of summaries in your browser.
-- `unlimitedStorage` — the library grows with every video; the default quota would silently stop saving.
-- `scripting` — shows the panel in YouTube tabs that were already open when you installed, without a reload.
-- `identity` — signs you in with Google when you buy a plan, so the plan works on any computer.
-- Host `https://www.youtube.com/*` — the panel lives on watch pages and reads the replay graph YouTube draws there.
-- Host `https://roughcut-api.roughcut-aria.workers.dev/*` — the extension's own API, which runs the analysis.
+- `storage`: keeps your library of summaries in your browser.
+- `unlimitedStorage`: the library grows with every video; the default quota would silently stop saving.
+- `scripting`: shows the panel in YouTube tabs that were already open when you installed, without a reload.
+- `identity`: signs you in with Google before your first video. Free videos and plans belong to your Google account, so they work on any computer.
+- Host `https://www.youtube.com/*`: the panel lives on watch pages and reads the replay graph YouTube draws there.
+- Host `https://roughcut-api.roughcut-aria.workers.dev/*`: the extension's own API, which runs the analysis.
 
 **Remote code:** No. All code ships in the package; the API returns data only.
 
-**Data collected** (tick these): Personally identifiable information (email address, only when you sign in to buy) · Website content (the URL of the video you ask to analyze).
+**Data collected** (tick these): Personally identifiable information (the email address and Google account ID of every user, received at the Google sign-in everyone completes before their first video) · Website content (the ID of each YouTube video you ask to analyze, and the titles and summaries of videos you combine).
+
+Leave **Location** unticked: the IP address is used only briefly by Cloudflare's rate limiter and is never stored, not even as a hash. That is true only once the Worker that dropped the per-network free cap is deployed and `migrations/0008_signin_free.sql` has run (SETUP.md, *Migration, once*).
 
 **Certifications:** all three Limited Use statements apply and are true — see rough-cut.in/privacy.
 
 **Privacy policy URL:** https://rough-cut.in/privacy
+
+## Test instructions
+
+Paste into the item's test instructions field, so the reviewer is not stopped by
+the sign-in on the first video:
+
+```
+No test account is needed: any Google account works. Open any YouTube video and
+the Roughcut panel appears beside it. Press Summarize. The first time, Roughcut
+asks you to sign in with Google; it receives only your email address and Google
+account ID. Each video produces its summary, chapters and clips together. Each
+Google account gets 3 free credits a month, and a video over 15 minutes costs
+two. Summarize two videos under 15 minutes, then open the toolbar popup, select
+both in the library and press Combine (one credit). That covers every feature.
+No purchase is needed to test anything.
+```

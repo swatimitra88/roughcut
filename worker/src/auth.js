@@ -1,6 +1,8 @@
 // Google sign-in. An entitlement belongs to a Google account, so that someone
 // who pays on one computer has it on the next one, and so that reinstalling
-// Chrome does not destroy what they bought.
+// Chrome does not destroy what they bought. Free videos are counted per
+// account too, so a reinstall cannot mint a fresh allowance, and nothing that
+// spends a credit runs without a session.
 //
 // The extension never holds the client secret and never sees a Google token.
 // It runs the browser half of the flow, hands us an authorization code, and
@@ -15,6 +17,8 @@ const DISCOVERY_FALLBACK_TTL = 3600;
 const JWKS_FALLBACK_TTL = 3600;
 const MIN_TTL = 300;
 
+// Not renewed here. Every video needs a session now, so when one lapses the
+// extension first tries a silent Google sign-in before asking the person.
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 60;
 // Signing input and clock skew allowance, in seconds.
 const CLOCK_SKEW = 120;
@@ -78,7 +82,7 @@ async function keyFor(env, kid, jwksUri) {
 // ── The sign-in exchange ─────────────────────────────────────────────────────
 
 // Returns { uid, email } or { error }. Never throws: the caller is answering a
-// user who is trying to pay.
+// user who is waiting to summarize a video or to pay.
 export async function completeSignIn(env, { code, codeVerifier, redirectUri }) {
   if (!signInConfigured(env)) return { error: 'SIGNIN_UNAVAILABLE' };
   if (!code || !codeVerifier || !redirectUri) return { error: 'BAD_AUTH_REQUEST' };

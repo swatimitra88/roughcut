@@ -513,12 +513,15 @@
   color: var(--yts-text);
 }
 
-/* The receipt: cost on the left, balance on the right, on one ruled line. */
+/* The receipt: cost on the left, balance on the right, on one ruled line.
+   Signed out, "Counts as 2 · over 15 min" beside "3 free a month  Sign in"
+   is wider than a narrow column, so the right side may drop under the left. */
 #yt-summarizer-sidebar #yt-sum-usage {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 12px;
+  gap: 4px 12px;
   margin-top: 16px;
   padding-top: 12px;
   border-top: 1px solid var(--yts-hairline);
@@ -1181,6 +1184,8 @@
   color: var(--yts-danger);
 }
 #yt-summarizer-sidebar .yt-sum-plans-error[hidden] { display: none !important; }
+/* A cancelled sign-in is the person's choice, not a fault: said, not in red. */
+#yt-summarizer-sidebar .yt-sum-plans-error.is-neutral { color: var(--yts-text-dim); }
 #yt-summarizer-sidebar .yt-sum-plans-foot {
   display: flex;
   align-items: center;
@@ -1210,6 +1215,20 @@
 #yt-summarizer-sidebar .yt-sum-confirm.is-stalled .yt-sum-pulse { display: none; }
 #yt-summarizer-sidebar #yt-sum-plans-back { padding: 0; height: auto; }
 #yt-summarizer-sidebar #yt-sum-plans-back:hover:not(:disabled) { background: none; border-color: transparent; }
+
+/* SIGN IN: the paywall's flat layout. Not a tier, so no gold: the icon stays
+   the neutral grey instrument, the action is emerald, and red is kept for a
+   real failure. */
+#yt-summarizer-sidebar #yt-sum-signin .yt-sum-state { padding: 2px 0 0; }
+#yt-summarizer-sidebar #yt-sum-signin .yt-sum-state-sub { margin: 4px 0 14px; }
+#yt-summarizer-sidebar #yt-sum-signin-wait {
+  margin: 0 0 12px;
+  font-size: 12.5px;
+  color: var(--yts-text-muted);
+}
+#yt-summarizer-sidebar #yt-sum-signin-error { margin: 0 0 10px; }
+#yt-summarizer-sidebar #yt-sum-signin-back { padding: 0; height: auto; }
+#yt-summarizer-sidebar #yt-sum-signin-back:hover:not(:disabled) { background: none; border-color: transparent; }
 
 /* "Get more" sits inside the cost line, so it reads as part of it. */
 #yt-summarizer-sidebar .yt-sum-more {

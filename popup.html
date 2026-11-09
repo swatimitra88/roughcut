@@ -209,6 +209,10 @@
             <button id="plan-manage" class="sel-collect" type="button" hidden>Manage plan</button>
           </div>
           <div class="meter"><div id="plan-meter" class="meter-fill"></div></div>
+          <!-- Signed out, the sign-in takes the balance's place: free videos
+               and plans both belong to a Google account. -->
+          <button id="plan-signin" class="primary" type="button" hidden>Sign in with Google</button>
+          <p id="plan-signin-note" class="select-note"></p>
         </div>
 
         <div class="group">
@@ -257,7 +261,7 @@
 
         <div class="group">
           <p class="label"><span class="tick" aria-hidden="true"></span>About<span class="label-rule" aria-hidden="true"></span></p>
-          <p class="about-body" title="Payments are handled by Dodo Payments.">Summaries, chapters and clips for YouTube. Three free every month.</p>
+          <p class="about-body" title="Payments are handled by Dodo Payments.">Summaries, chapters and clips for YouTube. Three free every month with your Google account.</p>
           <!-- Required reading for anyone who signs in, so it has to be
                reachable from inside the product, not only from the listing. -->
           <p class="about-links">

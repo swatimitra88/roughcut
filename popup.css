@@ -706,8 +706,8 @@ ol, ul { list-style: none; }
 #settings-credits-row .sel-act { flex: none; padding: 0 14px; }
 
 /* Home credit nudge. Neutral ground, emerald only on the button: gold marks
-   the paid tier, and this is an offer, not a status. It shows only when free
-   videos are nearly gone. */
+   the paid tier, and this is an offer, not a status. It shows only when
+   someone has not signed in yet or their videos are nearly gone. */
 #credit-nudge {
   margin: 10px 12px 2px;
   padding: 10px 10px 10px 14px;
@@ -722,6 +722,7 @@ ol, ul { list-style: none; }
 #credit-nudge-title { font-size: 12.5px; font-weight: 600; color: var(--yts-text); font-variant-numeric: tabular-nums; }
 #credit-nudge-body { font-size: 11.5px; color: var(--yts-text-dim); line-height: 1.4; margin-top: 1px; font-variant-numeric: tabular-nums; }
 #credit-nudge-body:empty { display: none; }
+#credit-nudge-body.is-error { color: var(--yts-danger); }
 #credit-nudge .sel-act { flex: none; height: 28px; padding: 0 14px; }
 
 .group { padding: 0 12px; }
@@ -940,9 +941,14 @@ ol, ul { list-style: none; }
 }
 #plan-failed[hidden] { display: none; }
 
-/* Restoring a purchase is rare, so it waits behind one quiet link. */
-/* Which Google account a purchase belongs to. Sign-in happens on the way to
-   the payment page, so there is nothing to do here before buying. */
+/* Signed out, the Account group offers the sign-in where the balance would
+   be. A cancelled sign-in is a choice, so its note stays grey; only a real
+   failure takes .is-error. */
+#plan-signin { margin-top: 12px; }
+#plan-signin-note { margin-top: 8px; }
+
+/* Which Google account the free videos and any plan belong to, and the way
+   to let it go. */
 #account-row {
   margin-top: 12px;
   display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
@@ -1169,7 +1175,9 @@ ol, ul { list-style: none; }
   color: var(--yts-em-200);
   transition: background var(--yts-dur-1) var(--yts-ease);
 }
-.primary:hover { background: var(--yts-em-tint-hi); }
+.primary:hover:not(:disabled) { background: var(--yts-em-tint-hi); }
+/* Only ever disabled while a Google window is open. */
+.primary:disabled { opacity: 0.6; cursor: progress; }
 
 .pricecap {
   font-family: var(--yts-mono);

@@ -18,6 +18,9 @@ export const PLANS = [
   { id: 'pack',     name: 'Video pack',  price: '$6',  per: 'once', credits: 20 },
 ];
 
+// Random, one per install. It no longer counts free videos, which belong to
+// the Google account; the server still requires it on every call and keeps
+// its checkout bookkeeping (reuse, the daily cap, a failed payment) by it.
 export async function getInstallId() {
   const { [INSTALL_ID_KEY]: existing } = await chrome.storage.local.get(INSTALL_ID_KEY);
   if (existing) return existing;
@@ -29,7 +32,8 @@ export async function getInstallId() {
 export async function getAccount() {
   const { [ACCOUNT_KEY]: a } = await chrome.storage.local.get(ACCOUNT_KEY);
   // signedIn has to be seeded: without it the first paint of an already
-  // signed-in person reads "Sign in to buy".
+  // signed-in person reads as signed out. While signedIn is false, `free` is
+  // the monthly offer a Google account gets, not a balance anyone holds.
   return a || { free: FREE_CREDITS, freeLimit: FREE_CREDITS, signedIn: false, email: null, linked: false, paid: null };
 }
 
@@ -43,21 +47,30 @@ export async function getSession() {
 export async function setSession(token, email) {
   await chrome.storage.local.set({ [SESSION_KEY]: token });
   const prev = await getAccount();
-  await chrome.storage.local.set({ [ACCOUNT_KEY]: { ...prev, signedIn: true, email: email || null } });
+  // A refused token leaves authExpired behind in the stored account; a new
+  // session ends that, whether or not the next reply says so.
+  await chrome.storage.local.set({ [ACCOUNT_KEY]: { ...prev, signedIn: true, email: email || null, authExpired: false, renewHint: null } });
 }
 
 export async function clearSession() {
   await chrome.storage.local.remove(SESSION_KEY);
   const prev = await getAccount();
-  // Signing out gives up the paid balance with the account it belongs to; the
-  // free allowance is this browser's and stays.
+  // Signing out gives up everything that belongs to the account, the free
+  // videos as much as a paid balance, so the next person on this browser
+  // never sees the last one's count, renewal date or failed checkout before
+  // their own first reply lands.
   await chrome.storage.local.set({
-    [ACCOUNT_KEY]: { ...prev, signedIn: false, email: null, linked: false, paid: null, plan: null, status: null },
+    [ACCOUNT_KEY]: {
+      ...prev, signedIn: false, email: null, linked: false, paid: null, plan: null, status: null,
+      free: FREE_CREDITS, resetsOn: null, renewsAt: null, checkout: null, renewHint: null,
+    },
   });
 }
 
 // The server sends paid: null when it did not look the balance up, which
 // means "unchanged", not zero.
+export async function rememberAccount(next) { return remember(next); }
+
 async function remember(next) {
   if (!next || typeof next.free !== 'number') return;
   const prev = await getAccount();
@@ -77,8 +90,9 @@ export const checkout = (plan) => post('checkout', { plan });
 export const portal = () => post('portal', {});
 
 export async function refreshAccount() {
+  // post() mirrors the reply itself, and only while the session it was sent
+  // with is still the current one.
   const data = await post('account', {});
-  if (!data.error) await remember(data);
   return data.error ? { ...(await getAccount()), error: data.error } : getAccount();
 }
 
@@ -86,7 +100,7 @@ export async function refreshAccount() {
 // that is genuinely lost ends in a message instead of a spinner that never stops.
 const REQUEST_TIMEOUT_MS = 150000;
 
-export async function post(kind, payload) {
+export async function post(kind, payload, { mirror = true } = {}) {
   const installId = await getInstallId();
   const token = await getSession();
 
@@ -107,13 +121,33 @@ export async function post(kind, payload) {
 
   const data = await res.json().catch(() => ({}));
 
-  // The server is the authority on balances, so mirror it whenever it says.
-  if (data.account) await remember(data.account);
+  // A sign-in or renewal that finished while this call was out leaves its
+  // reply describing a session that is no longer ours. Mirroring it would
+  // undo that sign-in: a signed-out summary written over it, or an "expired"
+  // that throws away the token it just got.
+  if (await getSession() === token) {
+    const refused = Boolean(token) && (data.authExpired || data.error === 'AUTH_EXPIRED');
+    // Read before the signed-out summary below blanks it.
+    const hint = refused ? (await getAccount()).email || null : null;
 
-  // The session has expired or was signed with a key we no longer use. Dropping
-  // it now means the next call is a clean anonymous one rather than a repeat of
-  // this, and the free tier keeps working either way.
-  if (data.authExpired || data.error === 'AUTH_EXPIRED') await clearSession().catch(() => {});
+    // The server is the authority on balances, so mirror it whenever it says.
+    if (mirror && data.account) await remember(data.account);
+    if (mirror && kind === 'account' && !data.error) await remember(data);
+
+    // The session has expired or was signed with a key we no longer use.
+    // Dropping it now means the next call goes out without it rather than
+    // repeating this; nothing that is charged works until the person signs
+    // in again, which the background first tries silently. renewHint is the
+    // address that session belonged to: a silent renewal may only bring back
+    // that same person, and a deleted account gets none, so only a sign-in
+    // someone chooses can recreate it. The flag is the extension's own; no
+    // server reply overwrites it.
+    if (refused) {
+      await clearSession().catch(() => {});
+      const deleted = Boolean(data.accountDeleted || (data.account && data.account.accountDeleted));
+      await chrome.storage.local.set({ [ACCOUNT_KEY]: { ...(await getAccount()), renewHint: deleted ? null : hint } }).catch(() => {});
+    }
+  }
 
   if (!res.ok) return { ...data, error: data.error || `SERVICE_${res.status}` };
   return data;

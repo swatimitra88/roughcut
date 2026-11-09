@@ -1,6 +1,10 @@
 import { saveToLibrary, getFromLibrary } from './lib/library.js';
 import { addToQueue, isQueued, removeFromQueue } from './lib/collections.js';
-import { PLANS, creditsFor } from './lib/api.js';
+import { PLANS, creditsFor, FREE_CREDITS } from './lib/api.js';
+// Only the pure check of the bundled client id. Signing in needs
+// chrome.identity, which a content script does not have, so the panel asks the
+// background (SIGN_IN) and only waits.
+import { signInConfigured } from './lib/auth.js';
 
 const SIDEBAR_ID = 'yt-summarizer-sidebar';
 
@@ -205,12 +209,32 @@ async function buildSidebar() {
           </div>
           <div id="yt-sum-plans" class="yt-sum-plans"></div>
           <p id="yt-sum-pack" class="yt-sum-pack" hidden></p>
-          <p id="yt-sum-signin-note" class="yt-sum-plans-note" hidden>You'll sign in with Google, so your plan works on any computer</p>
           <p id="yt-sum-plans-error" class="yt-sum-plans-error" hidden></p>
           <p class="yt-sum-plans-note">Plans renew monthly · Cancel anytime · Videos over 15 min count as 2</p>
           <p class="yt-sum-plans-note"><a href="https://rough-cut.in/terms" target="_blank" rel="noopener">Terms</a> · <a href="https://rough-cut.in/refunds" target="_blank" rel="noopener">Refunds</a> · Checkout by Dodo Payments</p>
           <div class="yt-sum-plans-foot">
             <button id="yt-sum-plans-back" class="yt-sum-ghost" type="button">Not now</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Sign in -->
+      <section id="yt-sum-signin" class="yt-sum-view" hidden>
+        <div class="yt-sum-state">
+          <div class="yt-sum-state-icon">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="5.5" r="2.6" stroke="currentColor" stroke-width="1.3"/>
+              <path d="M2.8 13.5c.7-2.4 2.8-3.8 5.2-3.8s4.5 1.4 5.2 3.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <p id="yt-sum-signin-title" class="yt-sum-state-title">Sign in to summarize</p>
+          <p id="yt-sum-signin-msg" class="yt-sum-state-sub"></p>
+          <p id="yt-sum-signin-wait" class="yt-sum-loading-text" hidden><span class="yt-sum-pulse"></span><span>Waiting for Google</span></p>
+          <p id="yt-sum-signin-error" class="yt-sum-plans-error" aria-live="polite" hidden></p>
+          <button id="yt-sum-signin-go" class="yt-sum-primary" type="button">Continue with Google</button>
+          <p id="yt-sum-signin-privacy" class="yt-sum-plans-note">Roughcut gets only your email address and Google account ID.</p>
+          <div class="yt-sum-plans-foot">
+            <button id="yt-sum-signin-back" class="yt-sum-ghost" type="button">Not now</button>
           </div>
         </div>
       </section>
@@ -403,6 +427,18 @@ function attachEvents(sidebar) {
     checkPayment();
   });
   sidebar.querySelector('#yt-sum-nudge-go').addEventListener('click', () => showPlans());
+  // A retry after a cancel or a failure carries on with what was clicked, but
+  // only on the video it was clicked on.
+  sidebar.querySelector('#yt-sum-signin-go').addEventListener('click', () => {
+    const focus = signInResume && signInResume.videoId === getVideoId() ? signInResume.focus : null;
+    startSignIn(focus, getVideoId(), { expired: signInExpired });
+  });
+  // Google's window may still be open and can still finish; the cost line then
+  // repaints, but nothing runs that was not asked for again.
+  sidebar.querySelector('#yt-sum-signin-back').addEventListener('click', () => {
+    signInResume = null;
+    showState(viewState);
+  });
 }
 
 async function restoreFromLibrary() {
@@ -458,6 +494,7 @@ async function paintCost() {
   let acct;
   try { acct = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' }); } catch { return; }
   if (!acct) return;
+  account = acct;
 
   const duration = videoDuration();
   const n = creditsFor(duration);
@@ -489,18 +526,36 @@ async function paintCost() {
 
   const left = document.createElement('span');
   left.className = 'yt-sum-usage-side';
-  const have = spendable(acct);
-  if (acct.linked) left.append(num(have === null ? '…' : have), ' left');
-  else left.append(num(acct.free), ` of ${acct.freeLimit || 3} free`);
-  // The offer appears next to the count only once the count is low enough to
-  // matter — before that it would just be noise on every video.
-  if (isLow(acct)) {
-    const more = document.createElement('button');
-    more.type = 'button';
-    more.className = 'yt-sum-more';
-    more.textContent = 'Get more';
-    more.addEventListener('click', () => showPlans());
-    left.append(more);
+  if (!acct.signedIn) {
+    // Signed out there is no balance to show. The free videos belong to a
+    // Google account, which may already have used them on another computer,
+    // so this states the allowance and never a count.
+    if (!canSignIn()) {
+      left.append('Sign-in unavailable');
+    } else {
+      left.append(num(acct.freeLimit || FREE_CREDITS), ' free a month');
+      const go = document.createElement('button');
+      go.type = 'button';
+      go.className = 'yt-sum-more';
+      go.textContent = 'Sign in';
+      go.title = 'Sign in with Google to use your free videos';
+      go.addEventListener('click', () => startSignIn(null, getVideoId()));
+      left.append(go);
+    }
+  } else {
+    const have = spendable(acct);
+    if (acct.linked) left.append(num(have === null ? '…' : have), ' left');
+    else left.append(num(acct.free), ` of ${acct.freeLimit || 3} free`);
+    // The offer appears next to the count only once the count is low enough to
+    // matter — before that it would just be noise on every video.
+    if (isLow(acct)) {
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'yt-sum-more';
+      more.textContent = 'Get more';
+      more.addEventListener('click', () => showPlans());
+      left.append(more);
+    }
   }
 
   el.textContent = '';
@@ -522,11 +577,10 @@ const isLow = (a) => {
   return a?.linked ? have !== null && have <= 3 : have <= 1;
 };
 
-// Same rule as the server. The shared-network cap only lifts for a paid
-// balance, however many free credits this install still shows.
-function canAfford(a, n, kind) {
+// Same rule as the server: one video is paid wholly from free videos or
+// wholly from paid ones.
+function canAfford(a, n) {
   const paidOk = Boolean(a?.linked) && typeof a.paid === 'number' && a.paid >= n;
-  if (kind === 'RATE_LIMITED_NETWORK') return paidOk;
   return (a?.free || 0) >= n || paidOk;
 }
 
@@ -555,9 +609,15 @@ const accountKey = (a) => JSON.stringify([a?.free, a?.linked, a?.paid, a?.status
 function applyAccount(acct) {
   paintCost();
   if (!acct) return;
+  // A sign-out is final the moment it is stored, so the gate in runAnalysis
+  // hears of it at once. A sign-in is believed only from GET_ACCOUNT, which
+  // also checks for the session token (paintCost above re-reads it): the
+  // account is written a moment before the token is.
+  if (!acct.signedIn) account = { ...account, ...acct };
+  else settleSignIn();
   const changed = accountKey(acct) !== paywall.key;
   // "More" is opened with videos already in hand, so only new ones close it.
-  const settled = canAfford(acct, paywall.needed, paywall.kind) && (changed || paywall.kind !== 'MORE');
+  const settled = canAfford(acct, paywall.needed) && (changed || paywall.kind !== 'MORE');
   const wall = document.getElementById('yt-sum-upgrade');
   // The server says the checkout this browser just opened failed: waiting on
   // it any longer would only ever end in "Not confirmed yet".
@@ -644,6 +704,11 @@ async function runAnalysis(focus = 'summary') {
   if (meta.videoId && analyzing.has(meta.videoId)) return;
   lastFocus = focus;
   if (!meta.videoId) return showError('NO_VIDEO');
+  // The one gate every Summarize, Find clips, Find chapters and Try again
+  // passes. It reads the cached account because nothing may be awaited before
+  // setBusy below: that is what stops a double click starting two runs. The
+  // server is the real gate; this only spares a signed-out click the trip.
+  if (account && !account.signedIn) return startSignIn(focus, meta.videoId);
 
   setText('yt-sum-loading-label',
     focus === 'clips' ? 'Finding clips' : focus === 'chapters' ? 'Mapping chapters' : 'Reading the video');
@@ -682,6 +747,13 @@ async function runAnalysis(focus = 'summary') {
     // line still needs the balance this call may have changed.
     if (res?.error) {
       if (getVideoId() !== meta.videoId) return paintCost();
+      // The cached account said signed in, but the server knows better (an
+      // expired or refused session). Returned, never awaited: the finally
+      // below must release this video before the sign-in resumes it, or the
+      // resumed run meets its own guard above and does nothing.
+      if (SIGNIN_ERRORS.has(res.error)) {
+        return startSignIn(focus, meta.videoId, { expired: res.error === 'AUTH_EXPIRED' || Boolean(res.authExpired) });
+      }
       if (PAYWALL_ERRORS.has(res.error)) return showPaywall(res);
       return showError(res);
     }
@@ -720,7 +792,7 @@ async function paintLoadingNote() {
   note.hidden = true;
   let a = null;
   try { a = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' }); } catch { return; }
-  if (!a || a.linked) return;
+  if (!a || a.linked || !a.signedIn) return;
   const n = creditsFor(videoDuration());
   if (a.free !== n) return;
   note.textContent = 'Using your last free video';
@@ -755,14 +827,18 @@ function setBusy(videoId, value) {
     if (value) analyzing.add(videoId);
     else analyzing.delete(videoId);
   }
-  const held = analyzing.has(getVideoId());
+  // Google's window being open holds them too, so a second click cannot start
+  // a second sign-in or a run.
+  const held = analyzing.has(getVideoId()) || signInWait;
   for (const id of ['yt-sum-btn', 'yt-sum-find-clips', 'yt-sum-retry', 'yt-sum-summary-from-tab', 'yt-sum-chapters-btn', 'yt-sum-clips-btn']) {
     const el = document.getElementById(id);
     if (el) el.disabled = held;
   }
 }
 
-const PAYWALL_ERRORS = new Set(['LIMIT_REACHED', 'NO_CREDITS', 'RATE_LIMITED_NETWORK']);
+const PAYWALL_ERRORS = new Set(['LIMIT_REACHED', 'NO_CREDITS']);
+// Never a paywall and never a generic error: each of these opens Google.
+const SIGNIN_ERRORS = new Set(['SIGNIN_REQUIRED', 'AUTH_REQUIRED', 'AUTH_EXPIRED']);
 
 function shortDate(iso) {
   const d = iso ? new Date(iso) : null;
@@ -790,7 +866,10 @@ function showPaywall(res) {
   if (res.error === 'MORE') {
     title = 'More videos';
     const have = spendable(a);
-    msg = !a.linked ? `${a.free ?? '…'} of ${a.freeLimit || 3} free left` : have === null ? '' : `${videoWord(have)} left`;
+    // Signed out there is no balance to quote.
+    msg = !a.signedIn ? ''
+      : !a.linked ? `${a.free ?? '…'} of ${a.freeLimit || 3} free left`
+      : have === null ? '' : `${videoWord(have)} left`;
   } else if (res.error === 'LIMIT_REACHED') {
     const back = futureDate(a.resetsOn);
     title = a.free > 0 ? 'Not enough left' : 'Free videos used';
@@ -803,10 +882,6 @@ function showPaywall(res) {
     if (have) title = 'Not enough left';
     msg = [have ? `${short}${have} left` : '', renews ? `Renews ${renews}` : ''].filter(Boolean).join(' · ');
     if (needed === 2) hint = 'A video over 15 minutes counts as 2.';
-  } else {
-    title = 'Network limit reached';
-    msg = 'Any plan lifts it';
-    hint = 'Everyone on the same Wi-Fi shares one free allowance a month.';
   }
   // A subscriber whose card bounced has no videos and, until now, no reason
   // given. That reads as the product breaking rather than as something they
@@ -823,6 +898,122 @@ function showPaywall(res) {
   if (msgEl) msgEl.title = hint;
   renderPlans(a);
   showState('upgrade');
+}
+
+// The account as GET_ACCOUNT last gave it, for the synchronous gate in
+// runAnalysis. null until the first read; the server catches a click before it.
+let account = null;
+// True while Google's window is open for this panel.
+let signInWait = false;
+// What was clicked, { videoId, focus }, so it runs once the person is signed in.
+let signInResume = null;
+let signInExpired = false;
+
+// The background is the side that signs in, so its word wins; the bundled
+// check covers the moment before its first reply.
+function canSignIn() {
+  return typeof account?.signInAvailable === 'boolean' ? account.signInAvailable : signInConfigured();
+}
+
+function signInOpen() {
+  const el = document.getElementById('yt-sum-signin');
+  return Boolean(el && !el.hidden);
+}
+
+// One click: Summarize opens Google, and the summary runs when it closes.
+async function startSignIn(focus, videoId, { expired = false } = {}) {
+  // One Google window at a time; the background shares it between callers too.
+  // A later call joins the open one: it brings the waiting prompt back (a run
+  // refused mid-wait would otherwise leave its skeleton up) and, if it carries
+  // an action, that becomes what runs afterwards.
+  if (signInWait) {
+    if (focus && videoId) signInResume = { videoId, focus };
+    showState('signin');
+    return;
+  }
+  signInResume = focus && videoId ? { videoId, focus } : null;
+  // The account check on page load can be what found the refused session, so
+  // the cached account says so even when no run was refused.
+  signInExpired = expired || Boolean(account && (account.authExpired || account.renewHint));
+  if (!canSignIn()) return showSignIn('unavailable');
+  signInWait = true;
+  showSignIn('waiting');
+  setBusy();
+  let res;
+  try {
+    res = await chrome.runtime.sendMessage({ type: 'SIGN_IN' });
+  } catch {
+    // The service worker can be stopped while Google's window is open, which
+    // drops the reply. The account read below says whether it got that far.
+    res = { error: 'SIGNIN_FAILED' };
+  }
+  signInWait = false;
+  // An update mid-sign-in orphans this copy; the panel is the fresh copy's.
+  if (!chrome.runtime?.id) return;
+  // Read before anything resumes: the gate in runAnalysis trusts this cache,
+  // and a stale "signed out" there would send the person straight back to
+  // Google.
+  try {
+    const a = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' });
+    if (a) account = a;
+  } catch { /* keep the last one */ }
+  setBusy();
+  paintCost();
+  if (account?.signedIn) return resumeAfterSignIn();
+  // Dismissed with "Not now", or a saved summary took its place: nothing to ask.
+  if (!signInOpen()) return;
+  const code = res?.error || 'SIGNIN_FAILED';
+  showSignIn(code === 'SIGNIN_CANCELLED' ? 'cancelled' : 'failed', code);
+}
+
+// Only what the prompt on screen still offers, and only on the video it was
+// clicked on: after a navigation, the new video is never charged unasked.
+function resumeAfterSignIn() {
+  const want = signInResume;
+  signInResume = null;
+  if (!signInOpen()) return;
+  if (want && want.videoId === getVideoId()) return runAnalysis(want.focus);
+  showState(viewState);
+}
+
+// Sign-in finished somewhere else (the popup, another tab) while this prompt
+// was up and not waiting on a window of its own.
+async function settleSignIn() {
+  if (signInWait || !signInOpen()) return;
+  let a = null;
+  try { a = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' }); } catch { return; }
+  // Before the session token lands this still reads signed out; the storage
+  // listener calls again when it does.
+  if (!a?.signedIn || signInWait || !chrome.runtime?.id) return;
+  account = a;
+  resumeAfterSignIn();
+}
+
+// 'waiting' while Google's window is open, 'cancelled' or 'failed' once it
+// closes without a session, 'unavailable' in a build that has no client id and
+// can never sign in.
+function showSignIn(mode, code = '') {
+  const off = mode === 'unavailable';
+  setText('yt-sum-signin-title', off ? "Sign-in isn't set up"
+    : signInExpired ? 'Your sign-in expired' : 'Sign in to summarize');
+  setText('yt-sum-signin-msg', off
+    ? "This version can't sign in, so it can't summarize. Saved summaries still open."
+    : `Free videos need a Google account: ${FREE_CREDITS} a month, on any computer.`);
+  const wait = document.getElementById('yt-sum-signin-wait');
+  if (wait) wait.hidden = mode !== 'waiting';
+  // Red is for a real failure. Closing Google's window is a choice.
+  const line = document.getElementById('yt-sum-signin-error');
+  if (line) {
+    const said = mode === 'failed' || mode === 'cancelled';
+    line.textContent = said ? humanError(mode === 'cancelled' ? 'SIGNIN_CANCELLED' : code) : '';
+    line.classList.toggle('is-neutral', mode === 'cancelled');
+    line.hidden = !said;
+  }
+  const go = document.getElementById('yt-sum-signin-go');
+  if (go) go.hidden = off || mode === 'waiting';
+  const privacy = document.getElementById('yt-sum-signin-privacy');
+  if (privacy) privacy.hidden = off;
+  showState('signin');
 }
 
 // The checkout was refused or abandoned. The plans come straight back so a
@@ -842,8 +1033,6 @@ function renderPlans(acct) {
   const err = document.getElementById('yt-sum-plans-error');
   if (!wrap) return;
   const packWrap = document.getElementById('yt-sum-pack');
-  const signinNote = document.getElementById('yt-sum-signin-note');
-  if (signinNote) signinNote.hidden = Boolean(acct.signedIn);
   wrap.textContent = '';
   if (packWrap) { packWrap.textContent = ''; packWrap.hidden = true; }
   if (err) err.hidden = true;
@@ -909,7 +1098,12 @@ async function buy(btn, message) {
   try {
     const res = await chrome.runtime.sendMessage(message);
     if (res?.error) {
-      if (err) { err.textContent = humanError(res.error); err.hidden = false; }
+      if (err) {
+        err.textContent = humanError(res.error);
+        // Closing Google's window is a choice, not a fault.
+        err.classList.toggle('is-neutral', res.error === 'SIGNIN_CANCELLED');
+        err.hidden = false;
+      }
     } else {
       startConfirming();
     }
@@ -925,7 +1119,6 @@ const ERROR_TEXT = {
   LIMIT_REACHED: 'Not enough free videos left.',
   TIMEOUT: 'Took too long. Try again.',
   NO_CREDITS: 'No videos left.',
-  RATE_LIMITED_NETWORK: 'Network free limit reached.',
   RATE_LIMITED: 'Too many requests. Wait a minute.',
   BILLING_UNAVAILABLE: 'Checkout is down. Try again shortly.',
   NETWORK: 'No connection. Check your internet.',
@@ -942,9 +1135,16 @@ const ERROR_TEXT = {
   NEED_TWO_VIDEOS: 'Select two summarized videos.',
   EMPTY_RESPONSE: "Couldn't read this video. Try again in a few hours.",
   NO_VIDEO: "Can't find the video. Reload the page.",
-  SIGNIN_UNAVAILABLE: "Sign-in isn't available right now.",
+  SIGNIN_REQUIRED: 'Sign in with Google to summarize.',
+  AUTH_REQUIRED: 'Sign in with Google to continue.',
+  AUTH_EXPIRED: 'Your sign-in expired. Sign in again.',
+  // The server side of sign-in. A build with no client id never gets this
+  // far: the panel says so before anyone clicks.
+  SIGNIN_UNAVAILABLE: "Sign-in isn't available right now. Try again shortly.",
   SIGNIN_CANCELLED: 'Sign-in was cancelled.',
   SIGNIN_FAILED: "Sign-in didn't complete. Try again.",
+  SIGNIN_REFUSED: "Google didn't accept the sign-in. Try again.",
+  BAD_AUTH_REQUEST: "Sign-in didn't complete. Try again.",
 };
 
 function humanError(err) {
@@ -964,9 +1164,11 @@ let viewState = 'idle';
 function showState(state) {
   // Loading is passed through rather than remembered: collapsing it to idle
   // meant that declining the paywall after a second analysis discarded the
-  // result on screen, which the person had already been charged for.
-  if (state !== 'upgrade' && state !== 'loading') viewState = state;
-  ['idle', 'loading', 'result', 'error', 'upgrade'].forEach(s => {
+  // result on screen, which the person had already been charged for. The
+  // sign-in prompt is passed through too, so "Not now" returns to whatever
+  // was underneath, a saved summary included.
+  if (state !== 'upgrade' && state !== 'loading' && state !== 'signin') viewState = state;
+  ['idle', 'loading', 'result', 'error', 'upgrade', 'signin'].forEach(s => {
     const el = document.getElementById(`yt-sum-${s}`);
     if (el) el.hidden = s !== state;
   });
@@ -976,7 +1178,10 @@ function showState(state) {
 // Takes a server reply or a plain message. A failure after the charge can
 // still count the video, so "Not counted" is said only when charged: 0.
 function showError(err) {
-  const kept = err && typeof err === 'object' && err.charged === 0 ? ' Not counted.' : '';
+  // A sign-in problem stops before anything could be counted, so saying so
+  // would answer a question nobody asked.
+  const signIn = /^(SIGNIN_|AUTH_)/.test(String(err?.error || ''));
+  const kept = err && typeof err === 'object' && err.charged === 0 && !signIn ? ' Not counted.' : '';
   setText('yt-sum-error-msg', humanError(err) + kept);
   showState('error');
 }
@@ -1465,8 +1670,14 @@ function onNavigate() {
   const existing = document.getElementById(SIDEBAR_ID);
   if (!existing) return init();
   setAway(false);
+  // Read before the view changes: a prompt the person put away with "Not now"
+  // stays away on the next video.
+  const promptUp = signInOpen();
   // Back on a video whose analysis is still running: its reply will land here.
   showState(analyzing.has(getVideoId()) ? 'loading' : 'idle');
+  // Google's window outlives a navigation, so the prompt stays up over this
+  // video's idle view. The resume still belongs to the video it was clicked on.
+  if (signInWait && promptUp && !analyzing.has(getVideoId())) showState('signin');
   setBusy();
   paintCost();
   watchDuration();
@@ -1505,6 +1716,10 @@ if (!alreadyRunning()) {
     // or popup asked. Without this, a tab showed "3 of 3 free" after the popup
     // had spent two, and a paywall stayed up after a refund made a video free.
     if (changes.account?.newValue) applyAccount(changes.account.newValue);
+    // api.js keeps the session token under 'session'. It is written after the
+    // account says signed in, so its arrival is when a sign-in made in the
+    // popup or another tab can close this panel's prompt.
+    if (changes.session?.newValue) settleSignIn();
     // The queue entry goes a beat after the summary arrives, so "Saved" is
     // refreshed on its own change rather than once alongside the summary.
     if (changes.queue) refreshSaveState();

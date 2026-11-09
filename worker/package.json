@@ -12,7 +12,7 @@
     "db:local": "wrangler d1 execute roughcut --local --file=schema.sql",
     "kv:create": "wrangler kv namespace create CACHE",
     "db:create": "wrangler d1 create roughcut",
-    "db:migrate": "wrangler d1 execute roughcut --remote --file=migrations/0007_deleted_accounts.sql",
+    "db:migrate": "wrangler d1 execute roughcut --remote --file=migrations/0007_deleted_accounts.sql && wrangler d1 execute roughcut --remote --file=migrations/0008_signin_free.sql",
     "db:backup": "mkdir -p backups && wrangler d1 export roughcut --remote --output=backups/roughcut-$(date +%Y%m%d-%H%M).sql",
     "secrets": "wrangler secret put GEMINI_API_KEY && wrangler secret put IP_SALT"
   },
