@@ -1187,6 +1187,7 @@ async function signOutAccount() {
 // can be a moment after the popup reopened.
 function setAccount(a) {
   account = a;
+  paintWelcome();
   if (account?.signedIn) signInMsg = null;
   if (resumeAction && account?.signedIn && (batchNote === SIGNIN_UNFINISHED || batchNote === 'Waiting for Google')) {
     batchNote = resumeReady(resumeAction);
@@ -1378,9 +1379,26 @@ function wire() {
   $('account-signout').addEventListener('click', signOutAccount);
 }
 
+// The tab Chrome opens once, right after install. Without it nothing tells a
+// new user that the free credits need a sign-in, or where Roughcut lives.
+const WELCOME = location.hash === '#welcome';
+if (WELCOME) document.documentElement.classList.add('is-welcome');
+function paintWelcome() {
+  if (!WELCOME) return;
+  $('welcome-extra').hidden = false;
+  $('empty-title').textContent = 'Welcome to Roughcut';
+  $('empty-body').textContent = account?.signedIn
+    ? "You're signed in. Open any YouTube video and press Summarize in the Roughcut panel on the right."
+    : `First, sign in with Google above to get ${FREE_CREDITS} free credits a month. Then open any YouTube video and press Summarize in the Roughcut panel on the right.`;
+}
+
 async function init() {
   wire();
   setView('library');
+  if (WELCOME) {
+    $('welcome-youtube').addEventListener('click', () => chrome.tabs.create({ url: 'https://www.youtube.com/' }));
+    paintWelcome();
+  }
 
   if (location.hash === '#plans') setView('plans');
 

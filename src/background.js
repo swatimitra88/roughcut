@@ -11,6 +11,9 @@ import { removeFromQueue } from './lib/collections.js';
 // each tab is asked first and only one with no live copy gets another.
 chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   if (reason !== 'install' && reason !== 'update') return;
+  // A first install opens the welcome page once: it says that the free
+  // credits need a Google sign-in, offers it, and points to YouTube.
+  if (reason === 'install') chrome.tabs.create({ url: chrome.runtime.getURL('popup.html#welcome') }).catch(() => {});
   const tabs = await chrome.tabs.query({ url: 'https://www.youtube.com/*' }).catch(() => []);
   for (const tab of tabs) {
     try {

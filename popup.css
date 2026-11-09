@@ -1317,3 +1317,13 @@ ol, ul { list-style: none; }
 #storage-row { margin-top: 12px; }
 #storage-label { font-size: 10.5px; color: var(--yts-text-faint); }
 #storage-row .meter { margin-top: 6px; }
+
+/* Welcome page, opened once after install in a full tab: the popup sits
+   centred as a card instead of stuck in the top-left corner. */
+html.is-welcome, html.is-welcome body { width: auto; height: auto; min-height: 100%; }
+html.is-welcome body { overflow: auto; display: flex; justify-content: center; align-items: flex-start; padding: 56px 16px; }
+html.is-welcome #app { width: 400px; border: 1px solid var(--yts-border); border-radius: 12px; overflow: hidden; }
+#welcome-extra { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; margin-top: 16px; }
+#welcome-extra[hidden] { display: none; }
+#welcome-youtube { height: 34px; padding: 0 16px; font-size: 13px; }
+#welcome-extra .welcome-tip { font-size: 12px; margin: 0; }

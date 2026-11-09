@@ -85,8 +85,12 @@
           <div class="empty-icon" aria-hidden="true">
             <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h11v9h-11z"/><path d="M5 6.5h6M5 9h4"/></svg>
           </div>
-          <h2 class="state-title">No summaries yet</h2>
-          <p class="state-body">Open a YouTube video and press Summarize.</p>
+          <h2 id="empty-title" class="state-title">No summaries yet</h2>
+          <p id="empty-body" class="state-body">Open a YouTube video and press Summarize.</p>
+          <div id="welcome-extra" hidden>
+            <button id="welcome-youtube" class="sel-act is-primary" type="button">Open YouTube</button>
+            <p class="state-body welcome-tip">To reach your library later, click the puzzle piece in Chrome's toolbar and pin Roughcut.</p>
+          </div>
         </div>
 
         <div id="select-bar" hidden>
