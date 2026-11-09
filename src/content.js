@@ -1163,6 +1163,7 @@ const ERROR_TEXT = {
   LIMIT_REACHED: 'Not enough free credits left.',
   TIMEOUT: 'Took too long. Try again.',
   NO_CREDITS: 'Not enough credits left.',
+  CHECKOUT_OPEN: 'You already opened a payment page. Finish it there, or try again in 15 minutes.',
   RATE_LIMITED: 'Too many requests. Wait a minute.',
   BILLING_UNAVAILABLE: 'Checkout is down. Try again shortly.',
   NETWORK: 'No connection. Check your internet.',

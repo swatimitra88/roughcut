@@ -294,7 +294,11 @@ const REFUND_REASON = 'Roughcut: returned unused credits';
 
 // A claim older than this belongs to a request that died mid-way (a Worker
 // timeout), and the video can be claimed again.
-const CLAIM_TTL_MS = 4 * 60 * 1000;
+// Longer than the longest run: a three-hour video can spend half a minute
+// measuring, three minutes on its parts and one merging, and the extension
+// waits 280 seconds. A shorter window let a second request for the same video
+// decide the first had died and charge again.
+const CLAIM_TTL_MS = 6 * 60 * 1000;
 
 // A video Google billed us for without producing a usable answer is refused
 // for a while before anyone is charged for it again. Without this, a video
@@ -640,12 +644,16 @@ async function handleAnalyze(body, env, ctx, origin, who) {
   const inflightKey = `inflight:${cacheKey}`;
   const failKey = `fail:${cacheKey}`;
 
-  const [cached, ownedNow, failed] = await Promise.all([
+  let [cached, ownedNow, failed] = await Promise.all([
     env.CACHE.get(cacheKey, 'json'),
     ownership(env, who, videoId),
     env.CACHE.get(failKey),
   ]);
   let owned = ownedNow;
+  // An analysis stored without a measured price came from a read whose length
+  // nobody could confirm (and so may cover only part of the video). It is
+  // never served to anyone: the video is measured and read again.
+  if (cached && !cached.credits) cached = null;
 
   // A video someone already paid for costs nothing to reopen.
   if (owned === 'owned' && cached) {
@@ -816,9 +824,16 @@ async function produce(env, ctx, o) {
     // whether to pay Gemini by reading these, so they have to be written
     // before this one answers. Neither may throw — a bookkeeping failure
     // costs a repeat analysis, and must never lose an answer already paid for.
-    await env.CACHE.put(o.cacheKey, JSON.stringify(stored), { expirationTtl: SUMMARY_TTL })
-      .catch(e => console.error('cache write failed', e && e.message));
-    await recordAnalysis(env, o.cacheKey);
+    // Shared only with a measured price. When the length could not be
+    // measured the parts followed the extension's figure, which may be short
+    // or wrong; that answer goes to this requester alone, never to the next.
+    if (stored.credits) {
+      await env.CACHE.put(o.cacheKey, JSON.stringify(stored), { expirationTtl: SUMMARY_TTL })
+        .catch(e => console.error('cache write failed', e && e.message));
+      await recordAnalysis(env, o.cacheKey);
+    } else {
+      console.error('length unmeasured: analysis not shared', o.videoId);
+    }
     return { stored, fromCache: false };
   } finally {
     ctx.waitUntil(env.CACHE.delete(o.inflightKey).catch(() => {}));
@@ -921,7 +936,8 @@ async function handleSynthesize(body, env, origin, who) {
   const meter = { in: 0, out: 0 };
   let billed = false;
   try {
-    const cap = await reserveDaily(env, day, who.customer ? 'paid' : c.source);
+    const pool = who.customer ? 'paid' : c.source;
+    const cap = await reserveDaily(env, day, pool);
     if (cap !== true) throw upstreamError('CAPACITY', false);
     let out;
     try {
@@ -929,7 +945,7 @@ async function handleSynthesize(body, env, origin, who) {
     } catch (err) {
       billed = Boolean(err.billed);
       if (billed) await env.CACHE.put(failKey, '1', { expirationTtl: FAIL_TTL }).catch(() => {});
-      else await release([() => refundDaily(env, day, c.source)]);
+      else await release([() => refundDaily(env, day, pool)]);
       throw err;
     }
     await Promise.all([recordTokens(env, day, meter), recordCredits(env, c)])
@@ -973,10 +989,14 @@ const SYNTH_SCHEMA = {
 
 const CHECKOUT_REUSE_MS = 30 * 60 * 1000;
 const CHECKOUTS_PER_INSTALL_PER_DAY = 10;
+const FIRST_CHECKOUT_HOLD_MS = 15 * 60 * 1000;
 
 async function handleCheckout(body, env, origin, who) {
   const plan = String(body.plan || '');
-  const productId = dodo.plans(env)[plan];
+  // Own keys only: a name like "constructor" must not find something on the
+  // object's prototype and reach Dodo.
+  const catalogue = dodo.plans(env);
+  const productId = Object.prototype.hasOwnProperty.call(catalogue, plan) ? catalogue[plan] : null;
   if (!productId) return json({ error: 'BAD_PLAN' }, 400, origin, env);
 
   // A second subscription would bill them twice. Changing plan happens in
@@ -999,6 +1019,19 @@ async function handleCheckout(body, env, origin, who) {
      AND created_at > ?3 ORDER BY created_at DESC LIMIT 1`
   ).bind(who.install, plan, now - CHECKOUT_REUSE_MS, who.uid).first();
   if (recent) return json({ url: recent.url }, 200, origin, env);
+
+  // Someone with no Dodo customer yet gets a brand-new one per checkout. Two
+  // first purchases open side by side would make two customers, and the
+  // account can follow only one, so the other one's credits would be lost to
+  // it. Until the open one is paid or a quarter of an hour has passed, a
+  // different plan waits.
+  if (!who.customer) {
+    const open = await env.DB.prepare(
+      `SELECT plan FROM checkouts WHERE uid = ?1 AND plan != ?2 AND failed_at IS NULL AND url IS NOT NULL
+       AND created_at > ?3 ORDER BY created_at DESC LIMIT 1`
+    ).bind(who.uid, plan, now - FIRST_CHECKOUT_HOLD_MS).first();
+    if (open) return json({ error: 'CHECKOUT_OPEN', plan: open.plan }, 409, origin, env);
+  }
 
   const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM checkouts WHERE install = ?1 AND created_at > ?2')
     .bind(who.install, now - 86400000).first();
@@ -1074,6 +1107,16 @@ async function handleAuthSession(body, env, origin, who) {
 // that already belongs to someone: that would be two people spending one
 // balance, which Dodo gives no way to separate again.
 async function link(env, uid, customerId, source) {
+  // Purchases after the first reuse the linked customer, so a different one
+  // here means two first purchases completed side by side. Moving the link
+  // would strand the first customer's credits; keeping it strands the
+  // second's. Neither is decided silently: the link stays, the purchase is
+  // recorded against the account, and stats count it for the operator.
+  const prior = await env.DB.prepare('SELECT customer_id FROM links WHERE uid = ?').bind(uid).first();
+  if (prior && prior.customer_id !== customerId) {
+    console.error('second Dodo customer for one account: needs merging', uid, prior.customer_id, customerId);
+    return;
+  }
   await env.DB.prepare(
     `INSERT INTO links (uid, customer_id, source, created_at) VALUES (?1, ?2, ?3, ?4)
      ON CONFLICT(uid) DO UPDATE SET customer_id = ?2, source = ?3, created_at = ?4`
@@ -1258,9 +1301,10 @@ async function mergeParts(results, parts, env, meter) {
     // extension stops waiting a little under five.
     const merged = await callGeminiText(MERGE_PROMPT(withWin, totalSec), env.GEMINI_API_KEY, m, MERGE_SCHEMA, 60000);
     Object.assign(meter, sumMeters([meter, m]));
-    if (!Array.isArray(merged.takeaways) || typeof merged.fullSummary !== 'string') throw new Error('merge shape');
+    if (!Array.isArray(merged.takeaways) || typeof merged.fullSummary !== 'string'
+      || !merged.fullSummary.trim() || !merged.takeaways.some(t => String(t).trim())) throw new Error('merge shape');
     summary = {
-      takeaways: merged.takeaways.slice(0, 8).map(String),
+      takeaways: merged.takeaways.map(t => String(t).trim()).filter(Boolean).slice(0, 8),
       fullSummary: merged.fullSummary,
       videoType: typeof merged.videoType === 'string' ? merged.videoType : results[0].summary.videoType,
     };
@@ -1388,6 +1432,10 @@ function shapeAnalysis(parsed, spans, watchedSec, win = [0, SEGMENT_SECONDS]) {
   if (!Array.isArray(parsed.takeaways) || typeof parsed.fullSummary !== 'string') {
     throw upstreamError('BAD_SHAPE', true);
   }
+  // Valid JSON with nothing in it is still nothing: charging for it, and
+  // caching it for every later viewer, would sell an empty page.
+  const takeaways = parsed.takeaways.map(t => String(t).trim()).filter(Boolean);
+  if (!takeaways.length || !parsed.fullSummary.trim()) throw upstreamError('BAD_SHAPE', true);
 
   // Timed results are clamped to the stretch Gemini actually watched, so a
   // hallucinated timestamp cannot send the player past the end of the video.
@@ -1414,7 +1462,7 @@ function shapeAnalysis(parsed, spans, watchedSec, win = [0, SEGMENT_SECONDS]) {
 
   return {
     summary: {
-      takeaways: parsed.takeaways.slice(0, 5).map(String),
+      takeaways: takeaways.slice(0, 5),
       fullSummary: parsed.fullSummary,
       videoType: typeof parsed.videoType === 'string' ? parsed.videoType : 'other',
     },
@@ -1501,7 +1549,8 @@ async function handleAdmin(request, env, url) {
       const path = /^sub_[A-Za-z0-9]+$/.test(id) ? `/subscriptions/${id}` : /^pay_[A-Za-z0-9]+$/.test(id) ? `/payments/${id}` : null;
       if (!path) return new Response('bad id', { status: 400 });
       const r = await fetch(`${dodo.dodoBase(env)}${path}`, { headers: { Authorization: `Bearer ${env.DODO_API_KEY}` } });
-      return new Response(await r.text(), { status: r.status, headers: { 'content-type': 'application/json' } });
+      // Customer details: never kept by a browser or a proxy, like every admin reply.
+      return new Response(await r.text(), { status: r.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
     }
     case '/admin/trial': {
       const v = url.searchParams.get('v') || '';
@@ -1607,10 +1656,14 @@ async function dodoCheck(env) {
 async function statsJson(env) {
   // Signed-in accounts with a free count this month. The old per-install keys
   // (free:<hash>) do not match, so the cut-over month is not counted twice.
-  const [daily, freeUsers] = await Promise.all([
+  const [daily, freeUsers, stranded] = await Promise.all([
     env.DB.prepare(`SELECT day, calls, paid_calls, hits, in_tokens, out_tokens, free_credits, paid_credits
                     FROM daily_spend ORDER BY day DESC LIMIT 400`).all(),
     env.DB.prepare("SELECT COUNT(*) AS n FROM usage WHERE key LIKE 'free:u:%' AND key LIKE '%' || ?1").bind(monthKey()).first(),
+    // Purchases made under a second Dodo customer for an account that already
+    // follows another one (see link()). Each needs merging by hand in Dodo.
+    env.DB.prepare(`SELECT COUNT(*) AS n FROM purchases p JOIN links l ON l.uid = p.uid
+                    WHERE p.customer_id != l.customer_id`).first().catch(() => null),
   ]);
 
   const rows = (daily.results || []).map(r => {
@@ -1629,6 +1682,7 @@ async function statsJson(env) {
   return new Response(JSON.stringify({
     today: { ...today, cap: (dailyCap(env, 'free') || 0) + (dailyCap(env, 'paid') || 0) },
     month: { key: monthKey(), freeUsers: freeUsers ? freeUsers.n : 0, cost: sum(month, 'cost') },
+    strandedPurchases: stranded ? stranded.n : 0,
     allTime: { calls: sum(rows, 'calls'), hits: sum(rows, 'hits'), cost: sum(rows, 'cost') },
     daily: rows.slice(0, 30),
     freeCredits: FREE_CREDITS,

@@ -909,6 +909,7 @@ const NO_SIGNIN_TEXT = "Sign-in isn't available in this version.";
 const ERRORS = {
   LIMIT_REACHED: 'Not enough free credits left.',
   NO_CREDITS: 'Not enough credits left.',
+  CHECKOUT_OPEN: 'You already opened a payment page. Finish it there, or try again in 15 minutes.',
   RATE_LIMITED: 'Too many tries. Try later.',
   BILLING_UNAVAILABLE: 'Checkout is down. Try again shortly.',
   NETWORK: 'No connection. Check your internet.',
