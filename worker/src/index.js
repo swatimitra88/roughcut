@@ -14,6 +14,11 @@ const CAPACITY_STATUSES = new Set([429, 503, 404]);
 // Video analysis of a 30-minute file takes most of a minute. Past this the
 // request is treated as lost and refunded rather than left hanging.
 const GEMINI_TIMEOUT_MS = 120000;
+// A part of a long video gets longer: the first request for a 2h26m video
+// spent over two minutes while Google fetched it, and the same request a
+// minute later finished in 73 seconds. Three minutes for the parts, a minute
+// for the merge and half a minute measuring stays under the extension's wait.
+const VIDEO_PART_TIMEOUT_MS = 180000;
 // v4: analyses cached under v3 carry prices from a formula that read Gemini's
 // unitemised VIDEO token count as frames and charged 2 for six-minute videos.
 // v5: v4 read only the first 30 minutes of any video and priced it as if
@@ -1334,7 +1339,7 @@ async function callGemini(videoUrl, apiKey, extra, spans = [], meter = null, fps
     used = m;
     try {
       res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`,
-        { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS) });
+        { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(VIDEO_PART_TIMEOUT_MS) });
     } catch (err) {
       // A hung upstream must come back as a failure the caller can refund,
       // not as a request that never answers. Google may or may not have
