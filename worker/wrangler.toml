@@ -32,7 +32,7 @@ CHECKOUT_RETURN_URL = "https://rough-cut.in/thanks"
 # off, and because every new analysis and Combine needs a signed-in account,
 # the Worker answers all of them with SIGNIN_UNAVAILABLE. GOOGLE_CLIENT_SECRET
 # and SESSION_SECRET (below) must be set as well.
-GOOGLE_CLIENT_ID = ""
+GOOGLE_CLIENT_ID = "<your-client-id>.apps.googleusercontent.com"
 
 # Secrets (never in this file):
 #   wrangler secret put GEMINI_API_KEY

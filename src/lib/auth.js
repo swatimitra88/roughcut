@@ -10,7 +10,7 @@ import { post, setSession, clearSession, rememberAccount } from './api.js';
 // Public by design — a client id identifies the application, it does not
 // authorise anything. The secret lives only as a Worker secret.
 // Fill this in from the "Web application" OAuth client (see SETUP.md).
-export const GOOGLE_CLIENT_ID = '';
+export const GOOGLE_CLIENT_ID = '<your-client-id>.apps.googleusercontent.com';
 
 const AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
 
