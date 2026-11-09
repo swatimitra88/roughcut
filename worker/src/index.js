@@ -16,30 +16,59 @@ const CAPACITY_STATUSES = new Set([429, 503, 404]);
 const GEMINI_TIMEOUT_MS = 120000;
 // v4: analyses cached under v3 carry prices from a formula that read Gemini's
 // unitemised VIDEO token count as frames and charged 2 for six-minute videos.
-const CACHE_VERSION = 'v4';
+// v5: v4 read only the first 30 minutes of any video and priced it as if
+// that were the whole video; a 2h26m documentary came back as its first half
+// hour at the price of a long video.
+const CACHE_VERSION = 'v5';
 
-// Credits are the unit people buy. One credit covers a video up to 15
-// minutes; anything longer costs two. Every Google account gets a few free each
+// Credits are the unit people buy. Every started 30 minutes of video costs one
+// credit, up to six for three hours, which is as far as a video is read. A
+// minute's grace keeps a 30:20 video at one credit. Every Google account gets a few free each
 // calendar month (UTC). Counting them per account rather than per browser is
 // what stops a reinstall from minting a fresh allowance, so nothing caps free
 // use per network: that cap mostly refused real people sharing an office or a
 // mobile carrier's address. The edge throttle bounds floods and DAILY_CALL_CAP
 // bounds spend.
 const FREE_CREDITS = 3;
-const LONG_VIDEO_SECONDS = 900;
-const creditsFor = (sec) => (Number.isFinite(sec) && sec > LONG_VIDEO_SECONDS ? 2 : 1);
+const SEGMENT_SECONDS = 1800;
+const PRICE_GRACE_SECONDS = 60;
+const MAX_VIDEO_SECONDS = 3 * 3600;
+const MAX_CREDITS = MAX_VIDEO_SECONDS / SEGMENT_SECONDS;
+const creditsFor = (sec) => (Number.isFinite(sec) && sec > 0
+  ? Math.min(MAX_CREDITS, Math.max(1, Math.ceil((sec - PRICE_GRACE_SECONDS) / SEGMENT_SECONDS)))
+  : 1);
 
-// Every other limit here counts calls, but a call's cost scales with the length
-// of an attacker-chosen video. Analysing a bounded window at low media
-// resolution is what keeps a call-count cap equivalent to a spend cap.
-const MAX_VIDEO_SECONDS = 1800;
+// A long video is read as 30-minute parts in parallel, each one Gemini call
+// the size the old single call was, and the parts are then merged. Each part
+// is reserved against the daily call cap like a call of its own, so the cap
+// still bounds spend however long the videos people choose. A last stretch
+// under five minutes rides with the part before it rather than paying for a
+// call of its own.
+const SHORT_TAIL_SECONDS = 300;
+function segmentsFor(sec) {
+  const len = Math.min(MAX_VIDEO_SECONDS, Number.isFinite(sec) && sec > 0 ? sec : SEGMENT_SECONDS);
+  const out = [];
+  for (let a = 0; a < len; a += SEGMENT_SECONDS) out.push([a, Math.min(len, a + SEGMENT_SECONDS)]);
+  if (out.length > 1 && out[out.length - 1][1] - out[out.length - 1][0] < SHORT_TAIL_SECONDS) {
+    const tail = out.pop();
+    out[out.length - 1][1] = tail[1];
+  }
+  return out;
+}
+
+// Frames per second when only the length is wanted. Audio is what is counted,
+// and frames at 0.02 add about 1.4 tokens a second, so three hours stays near
+// 360k tokens, well inside what countTokens accepts.
+const MEASURE_FPS = 0.02;
 
 // A weak clip costs the user more than a missing one: they cut it, post it, and
 // it flops. Below this the model's own confidence says it is not worth shipping.
 const CLIP_SCORE_FLOOR = 60;
 
 const SUMMARY_TTL = 60 * 60 * 24 * 90;
-const INFLIGHT_TTL = 180;
+// Long enough for a three-hour video: its parts run side by side, but the
+// merge follows them.
+const INFLIGHT_TTL = 600;
 const WAIT_TOTAL_MS = 30000;
 const WAIT_STEP_MS = 1500;
 
@@ -75,7 +104,7 @@ const pickModel = (m) => (TEST_MODELS.has(m) ? m : null);
 // chapters minutes past the end of a 9-minute video.
 const ANALYSIS_PROMPT = `Watch this video and analyze it. Return one JSON object containing all of the following.
 
-All timestamps are MM:SS text measured from the start of the video, for example "04:05" for 4 minutes 5 seconds. Never go past the end of the video.
+All timestamps are MM:SS text measured from the start of the video, for example "04:05" for 4 minutes 5 seconds, or H:MM:SS past the first hour, for example "1:04:05". Never go past the end of the video.
 
 SUMMARY
 - takeaways: 3-5 key points, each under 20 words
@@ -148,9 +177,21 @@ function hotspotSpans(raw) {
     .filter(([a, b]) => b > a);
 }
 
+// What a part's call is told about where it sits in the whole video. Every
+// timestamp is asked for from the start of the full video; shapeAnalysis also
+// accepts ones measured from the start of the part.
+const hms = (s) => {
+  const t = Math.round(s), h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), sec = t % 60;
+  return `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+};
+function partLine([a, b], i, n) {
+  if (n <= 1) return '';
+  return `\n\nThis is part ${i + 1} of ${n} of a longer video. You are given only the stretch from ${hms(a)} to ${hms(b)}. Describe only that stretch: its own takeaways, a summary of it, the chapters inside it and the clips inside it. Write every timestamp measured from the start of the FULL video, as H:MM:SS, so a moment 4 minutes into this stretch is ${hms(a + 240)}.`;
+}
+
 function hotspotLine(spans) {
   if (!spans.length) return '';
-  return `\n\nViewers rewatch these moments most: ${spans.map(([a, b]) => `${mmss(a)}-${mmss(b)}`).join(', ')}.\nTreat them as evidence of what lands. Do not force a clip around one that has no self-contained idea.`;
+  return `\n\nViewers rewatch these moments most: ${spans.map(([a, b]) => `${hms(a)}-${hms(b)}`).join(', ')}.\nTreat them as evidence of what lands. Do not force a clip around one that has no self-contained idea.`;
 }
 
 const overlaps = (clip, spans) =>
@@ -561,7 +602,7 @@ function watchedSeconds(meter) {
 // it cannot be measured; the caller then falls back to the client's figure.
 async function measureDuration(env, videoId) {
   try {
-    const r = await countVideoTokens(videoId, MAX_VIDEO_SECONDS, env.GEMINI_API_KEY, VIDEO_FPS, MODEL);
+    const r = await countVideoTokens(videoId, MAX_VIDEO_SECONDS, env.GEMINI_API_KEY, MEASURE_FPS, MODEL);
     const audio = (r.byModality || []).find(d => d && d.modality === 'AUDIO');
     if (audio && audio.tokenCount > 0) return audio.tokenCount / AUDIO_TOKENS_PER_SEC;
     console.error('duration unmeasured', videoId, JSON.stringify(r.byModality || r.error || null));
@@ -715,23 +756,41 @@ async function produce(env, ctx, o) {
 
   try {
     const day = dayKey();
-    const cap = await reserveDaily(env, day, o.pool);
-    if (cap === 'unset') console.error('daily cap missing or unusable — refusing to spend');
-    if (cap !== true) throw upstreamError('CAPACITY', false);
+    const parts = segmentsFor(o.measuredSec ?? o.hintSec);
+    // Each part is a call against the daily cap. Reserved up front so a long
+    // video either gets every part or none, never a summary of half of it.
+    let reserved = 0;
+    for (; reserved < parts.length; reserved++) {
+      const cap = await reserveDaily(env, day, o.pool);
+      if (cap === 'unset') console.error('daily cap missing or unusable — refusing to spend');
+      if (cap !== true) break;
+    }
+    if (reserved < parts.length) {
+      await release(Array.from({ length: reserved }, () => () => refundDaily(env, day, o.pool)));
+      throw upstreamError('CAPACITY', false);
+    }
 
-    const meter = { in: 0, out: 0 };
-    let result;
-    try {
-      result = await callGemini(`https://www.youtube.com/watch?v=${o.videoId}`, env.GEMINI_API_KEY, hotspotLine(o.spans), o.spans, meter, VIDEO_FPS, null, o.measuredSec);
-    } catch (err) {
-      if (err.billed) {
-        ctx.waitUntil(recordTokens(env, day, meter).catch(() => {}));
-        ctx.waitUntil(env.CACHE.put(o.failKey, clientCode(err.message), { expirationTtl: FAIL_TTL }).catch(() => {}));
-      } else {
-        await release([() => refundDaily(env, day, o.pool)]);
-      }
+    const url = `https://www.youtube.com/watch?v=${o.videoId}`;
+    const meters = parts.map(() => ({ in: 0, out: 0 }));
+    const settled = await Promise.allSettled(parts.map((win, i) => {
+      const spans = o.spans.filter(([a, b]) => b > win[0] && a < win[1]);
+      const extra = partLine(win, i, parts.length) + hotspotLine(spans);
+      return callGemini(url, env.GEMINI_API_KEY, extra, spans, meters[i], VIDEO_FPS, null,
+        parts.length === 1 ? o.measuredSec : null, win);
+    }));
+    const meter = sumMeters(meters);
+    const failed = settled.filter(r => r.status === 'rejected').map(r => r.reason);
+    if (failed.length) {
+      // Every part is answered or the whole video is refunded: half a video
+      // presented as the whole is what this replaced.
+      ctx.waitUntil(recordTokens(env, day, meter).catch(() => {}));
+      const unbilled = failed.filter(e => !e.billed).length;
+      if (unbilled) await release(Array.from({ length: unbilled }, () => () => refundDaily(env, day, o.pool)));
+      const err = failed.find(e => e.billed) || failed[0];
+      if (err.billed) ctx.waitUntil(env.CACHE.put(o.failKey, clientCode(err.message), { expirationTtl: FAIL_TTL }).catch(() => {}));
       throw err;
     }
+    const result = await mergeParts(settled.map(r => r.value), parts, env, meter);
     ctx.waitUntil(recordTokens(env, day, meter).catch(e => console.error('token record failed', e && e.message)));
 
     // A price is only stored when it came from our measurement or Gemini's
@@ -742,6 +801,9 @@ async function produce(env, ctx, o) {
       ...result,
       durationSec: seconds ? Math.round(seconds) : (o.hintSec ? Math.round(o.hintSec) : null),
       credits: seconds ? creditsFor(seconds) : null,
+      // How far the video was read. Shorter than the video only past three
+      // hours; the extension says so rather than passing it off as the whole.
+      coveredSec: Math.round(parts[parts.length - 1][1]),
     };
     // Awaited rather than deferred: the next request for this video decides
     // whether to pay Gemini by reading these, so they have to be written
@@ -1135,17 +1197,88 @@ async function maintenance(env) {
 
 // ── Gemini ───────────────────────────────────────────────────────────────────
 
-async function callGeminiText(prompt, apiKey, meter = null) {
+function sumMeters(meters) {
+  const total = { in: 0, out: 0, visible: 0, thoughts: 0 };
+  for (const m of meters) {
+    total.in += m.in || 0; total.out += m.out || 0;
+    total.visible += m.visible || 0; total.thoughts += m.thoughts || 0;
+    if (m.audioTokens) total.audioTokens = (total.audioTokens || 0) + m.audioTokens;
+    if (m.videoTokens) total.videoTokens = (total.videoTokens || 0) + m.videoTokens;
+    if (m.model && !total.model) total.model = m.model;
+  }
+  return total;
+}
+
+const MERGE_PROMPT = (parts, totalSec) => `Below are notes on the consecutive parts of one ${Math.round(totalSec / 60)}-minute video, in order. Write one account of the whole video from them. Return one JSON object:
+- takeaways: 5-8 key points across the whole video, each under 20 words, in the order the video makes them
+- fullSummary: ${parts.length > 3 ? '250-350' : '180-260'} words summarizing the whole video from start to finish, plain text
+- videoType: one of tutorial, lecture, interview, news, entertainment, other
+
+${parts.map(p => `PART ${hms(p.win[0])}-${hms(p.win[1])}
+Takeaways: ${p.summary.takeaways.join(' | ')}
+Summary: ${p.summary.fullSummary}
+Chapters: ${p.chapters.map(c => c.title).join('; ')}`).join('\n\n')}`;
+
+const MERGE_SCHEMA = {
+  type: 'object',
+  properties: {
+    takeaways: { type: 'array', items: { type: 'string' } },
+    fullSummary: { type: 'string' },
+    videoType: { type: 'string' },
+  },
+  required: ['takeaways', 'fullSummary', 'videoType'],
+};
+
+// One part is the old single answer as it was. Several are joined: chapters
+// in order, clips ranked across the whole video, and the summary rewritten
+// from the parts' own summaries by one more, text-only, call. The parts are
+// already paid for, so a failed rewrite falls back to stitching them rather
+// than refunding a video that was read in full.
+async function mergeParts(results, parts, env, meter) {
+  if (results.length === 1) return results[0];
+  const withWin = results.map((r, i) => ({ ...r, win: parts[i] }));
+  const totalSec = parts[parts.length - 1][1];
+  const clips = results.flatMap(r => r.clips)
+    .sort((a, b) => (b.replayBacked === a.replayBacked
+      ? (b.score || 0) - (a.score || 0)
+      : (b.replayBacked ? 1 : -1)))
+    .slice(0, Math.min(10, 4 + results.length));
+  const chapters = results.flatMap(r => r.chapters).sort((a, b) => a.startSec - b.startSec);
+  let summary;
+  try {
+    const m = { in: 0, out: 0 };
+    // Short leash: the parts took up to two minutes already, and the
+    // extension stops waiting a little under five.
+    const merged = await callGeminiText(MERGE_PROMPT(withWin, totalSec), env.GEMINI_API_KEY, m, MERGE_SCHEMA, 60000);
+    Object.assign(meter, sumMeters([meter, m]));
+    if (!Array.isArray(merged.takeaways) || typeof merged.fullSummary !== 'string') throw new Error('merge shape');
+    summary = {
+      takeaways: merged.takeaways.slice(0, 8).map(String),
+      fullSummary: merged.fullSummary,
+      videoType: typeof merged.videoType === 'string' ? merged.videoType : results[0].summary.videoType,
+    };
+  } catch (err) {
+    console.error('merge failed, stitching parts', err && err.message);
+    summary = {
+      takeaways: results.flatMap(r => r.summary.takeaways.slice(0, 2)).slice(0, 8),
+      fullSummary: results.map(r => r.summary.fullSummary).join('\n\n'),
+      videoType: results[0].summary.videoType,
+    };
+  }
+  return { summary, chapters, clips };
+}
+
+async function callGeminiText(prompt, apiKey, meter = null, schema = SYNTH_SCHEMA, timeoutMs = GEMINI_TIMEOUT_MS) {
   const body = JSON.stringify({
     contents: [{ parts: [{ text: prompt }] }],
     generationConfig: { temperature: 0.4, maxOutputTokens: 4096,
-      responseMimeType: 'application/json', responseSchema: SYNTH_SCHEMA },
+      responseMimeType: 'application/json', responseSchema: schema },
   });
   let res;
   for (const m of MODEL_CHAIN) {
     try {
       res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`,
-        { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS) });
+        { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(timeoutMs) });
     } catch (err) {
       // A hung upstream must come back as a failure the caller can refund,
       // not as a request that never answers. Google may or may not have
@@ -1174,7 +1307,7 @@ async function callGeminiText(prompt, apiKey, meter = null) {
   try { return JSON.parse(raw); } catch { throw upstreamError('BAD_JSON', true); }
 }
 
-async function callGemini(videoUrl, apiKey, extra, spans = [], meter = null, fps = VIDEO_FPS, model = null, knownSec = null) {
+async function callGemini(videoUrl, apiKey, extra, spans = [], meter = null, fps = VIDEO_FPS, model = null, knownSec = null, win = [0, SEGMENT_SECONDS]) {
   // An explicit model is for measurement and must not silently switch.
   const chain = model ? [model] : MODEL_CHAIN;
   const body = JSON.stringify({
@@ -1183,7 +1316,7 @@ async function callGemini(videoUrl, apiKey, extra, spans = [], meter = null, fps
         { text: ANALYSIS_PROMPT + (extra || '') },
         {
           fileData: { mimeType: 'video/mp4', fileUri: videoUrl },
-          videoMetadata: { startOffset: '0s', endOffset: `${MAX_VIDEO_SECONDS}s`, fps },
+          videoMetadata: { startOffset: `${Math.round(win[0])}s`, endOffset: `${Math.round(win[1])}s`, fps },
         },
       ],
     }],
@@ -1239,23 +1372,29 @@ async function callGemini(videoUrl, apiKey, extra, spans = [], meter = null, fps
   } catch {
     throw upstreamError('BAD_JSON', true);
   }
-  return shapeAnalysis(parsed, spans, knownSec || watchedSeconds(meter));
+  return shapeAnalysis(parsed, spans, knownSec || watchedSeconds(meter), win);
 }
 
 // Only the summary is mandatory: a video can honestly have no clip-worthy
 // moment, and one malformed chapter should not throw away a paid-for summary.
-function shapeAnalysis(parsed, spans, watchedSec) {
+function shapeAnalysis(parsed, spans, watchedSec, win = [0, SEGMENT_SECONDS]) {
   if (!Array.isArray(parsed.takeaways) || typeof parsed.fullSummary !== 'string') {
     throw upstreamError('BAD_SHAPE', true);
   }
 
   // Timed results are clamped to the stretch Gemini actually watched, so a
   // hallucinated timestamp cannot send the player past the end of the video.
-  const limit = Math.min(MAX_VIDEO_SECONDS, watchedSec || MAX_VIDEO_SECONDS);
+  // A part is asked for timestamps from the start of the full video, but a
+  // part that starts at 1:00:00 and comes back saying 04:00 meant four minutes
+  // into its own stretch: everything a part can see is at or after its start,
+  // so anything earlier is read as relative to it.
+  const from = win[0];
+  const limit = Math.min(win[1], watchedSec ? from + watchedSec : win[1], MAX_VIDEO_SECONDS);
   const timed = (arr) => (Array.isArray(arr) ? arr : [])
     .map(({ start, end, ...rest }) => ({ ...rest, startSec: toSec(start), endSec: toSec(end) }))
+    .map(x => (from > 0 && x.startSec < from ? { ...x, startSec: x.startSec + from, endSec: x.endSec + from } : x))
     .filter(x => Number.isFinite(x.startSec) && Number.isFinite(x.endSec) && x.endSec > x.startSec && x.startSec < limit)
-    .map(x => ({ ...x, startSec: Math.max(0, x.startSec), endSec: Math.min(limit, x.endSec) }));
+    .map(x => ({ ...x, startSec: Math.max(from, x.startSec), endSec: Math.min(limit, x.endSec) }));
 
   // A model that offered chapters and had every one rejected did not describe
   // a chapterless video — it wrote timestamps in a shape toSec does not read.
@@ -1364,6 +1503,25 @@ async function handleAdmin(request, env, url) {
       const meter = {};
       const started = Date.now();
       const model = pickModel(url.searchParams.get('model'));
+      // full=1 runs the whole paid path short of charging and caching:
+      // measure, split into parts, read them side by side, merge.
+      if (url.searchParams.get('full') === '1') {
+        try {
+          const yt = `https://www.youtube.com/watch?v=${v}`;
+          const sec = await measureDuration(env, v);
+          const parts = segmentsFor(sec);
+          const meters = parts.map(() => ({ in: 0, out: 0 }));
+          const results = await Promise.all(parts.map((win, i) =>
+            callGemini(yt, env.GEMINI_API_KEY, partLine(win, i, parts.length), [], meters[i], fps, model,
+              parts.length === 1 ? sec : null, win)));
+          const total = sumMeters(meters);
+          const result = await mergeParts(results, parts, env, total);
+          return jsonRes({ videoId: v, durationSec: sec && Math.round(sec), credits: creditsFor(sec), parts,
+            ms: Date.now() - started, usage: total, result });
+        } catch (err) {
+          return jsonRes({ videoId: v, error: err.message, ms: Date.now() - started }, 502);
+        }
+      }
       try {
         const result = await callGemini(`https://www.youtube.com/watch?v=${v}`, env.GEMINI_API_KEY, '', [], meter, fps, model);
         return jsonRes({ videoId: v, fps, model, ms: Date.now() - started, usage: meter, result });
@@ -1475,7 +1633,7 @@ async function statsJson(env) {
 async function countVideoTokens(videoId, endSec, apiKey, fps, model) {
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:countTokens?key=${apiKey}`,
-    { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15000),
+    { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(30000),
       body: JSON.stringify({ generateContentRequest: {
         model: `models/${model}`,
         contents: [{ parts: [

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Roughcut \u2014 AI Video Summaries",
   "version": "1.0.0",
-  "description": "Summarize any YouTube video, split it into chapters, and find the moments worth clipping. 3 free a month with Google sign-in.",
+  "description": "Summarize YouTube videos, split them into chapters, and find the moments worth clipping. 3 free credits a month with Google sign-in.",
   "permissions": [
     "storage",
     "scripting",

@@ -1,6 +1,6 @@
 import { saveToLibrary, getFromLibrary } from './lib/library.js';
 import { addToQueue, isQueued, removeFromQueue } from './lib/collections.js';
-import { PLANS, creditsFor, FREE_CREDITS } from './lib/api.js';
+import { PLANS, creditsFor, FREE_CREDITS, MAX_VIDEO_SECONDS } from './lib/api.js';
 // Only the pure check of the bundled client id. Signing in needs
 // chrome.identity, which a content script does not have, so the panel asks the
 // background (SIGN_IN) and only waits.
@@ -210,7 +210,7 @@ async function buildSidebar() {
           <div id="yt-sum-plans" class="yt-sum-plans"></div>
           <p id="yt-sum-pack" class="yt-sum-pack" hidden></p>
           <p id="yt-sum-plans-error" class="yt-sum-plans-error" hidden></p>
-          <p class="yt-sum-plans-note">Plans renew monthly · Cancel anytime · Videos over 15 min count as 2</p>
+          <p class="yt-sum-plans-note">Plans renew monthly · Cancel anytime · 1 credit per 30 min of video</p>
           <p class="yt-sum-plans-note"><a href="https://rough-cut.in/terms" target="_blank" rel="noopener">Terms</a> · <a href="https://rough-cut.in/refunds" target="_blank" rel="noopener">Refunds</a> · Checkout by Dodo Payments</p>
           <div class="yt-sum-plans-foot">
             <button id="yt-sum-plans-back" class="yt-sum-ghost" type="button">Not now</button>
@@ -453,7 +453,7 @@ async function restoreFromLibrary() {
     if (!saved || getVideoId() !== videoId || analyzing.has(videoId)) return;
     if (saved.summary) {
       lastSummary = saved.summary;
-      showResult(saved.summary);
+      showResult(saved.summary, saved.coveredSec);
     }
     lastChapters = saved.chapters || [];
     lastClips = saved.clips || [];
@@ -482,10 +482,19 @@ function videoDuration() {
   return parts.reduce((acc, n) => acc * 60 + n, 0) || null;
 }
 
-// One unit everywhere: videos. A long video "counts as 2" rather than costing
-// a second unit of some other currency.
-function videoWord(n) {
-  return `${n} video${n === 1 ? '' : 's'}`;
+// One unit everywhere: credits. A video costs one credit for every started 30
+// minutes, so the price is said in credits rather than as a video that
+// "counts as" several.
+function creditWord(n) {
+  return `${n} credit${n === 1 ? '' : 's'}`;
+}
+
+// 2h 26m, 45m, 9m: the length as the receipt line states it.
+function lengthLabel(sec) {
+  // Rounded down, as YouTube's own clock reads: 2:26:40 is 2h 26m.
+  const m = Math.floor(sec / 60);
+  if (m < 60) return `${Math.max(1, m)}m`;
+  return `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ''}`;
 }
 
 async function paintCost() {
@@ -505,24 +514,24 @@ async function paintCost() {
     return s;
   };
 
-  // A receipt line: what this video costs on the left, what is left on the right.
+  // The price goes on the button itself, so nobody presses it without seeing
+  // what it costs. No length yet (an ad is playing, or the player has not
+  // loaded): no price is promised.
+  const btn = document.getElementById('yt-sum-btn');
+  if (btn) btn.textContent = duration === null ? 'Summarize' : `Summarize (${creditWord(n)})`;
+
+  // A receipt line: how long the video is on the left, what is left on the right.
   const cost = document.createElement('span');
   cost.className = 'yt-sum-usage-side';
-  cost.title = 'Over 15 min counts as 2';
-  // No length yet (an ad is playing, or the player has not loaded): either
-  // price is possible, so neither is promised.
-  if (duration === null) {
-    cost.append(num('1–2'), ' videos');
-  } else if (n === 2) {
-    // One inline run: the side is a flex row, which would trim the spaces
-    // around a numeral sitting mid-phrase.
-    const run = document.createElement('span');
-    run.className = 'yt-sum-usage-run';
-    run.append('Counts as ', num(2), ' · over 15 min');
-    cost.append(run);
-  } else {
-    cost.append(num(1), ' video');
-  }
+  cost.title = '1 credit for every 30 minutes of video, up to 3 hours';
+  // One inline run: the side is a flex row, which would trim the spaces
+  // around a numeral sitting mid-phrase.
+  const run = document.createElement('span');
+  run.className = 'yt-sum-usage-run';
+  if (duration === null) run.append('1 credit per 30 min');
+  else if (duration > MAX_VIDEO_SECONDS + 60) run.append(lengthLabel(duration), ' · reads the first 3 hours');
+  else run.append(lengthLabel(duration), ' video');
+  cost.append(run);
 
   const left = document.createElement('span');
   left.className = 'yt-sum-usage-side';
@@ -533,22 +542,24 @@ async function paintCost() {
     if (!canSignIn()) {
       left.append('Sign-in unavailable');
     } else {
-      left.append(num(acct.freeLimit || FREE_CREDITS), ' free a month');
+      left.append(num(acct.freeLimit || FREE_CREDITS), ' free credits a month');
       const go = document.createElement('button');
       go.type = 'button';
       go.className = 'yt-sum-more';
       go.textContent = 'Sign in';
-      go.title = 'Sign in with Google to use your free videos';
+      go.title = 'Sign in with Google to use your free credits';
       go.addEventListener('click', () => startSignIn(null, getVideoId()));
       left.append(go);
     }
   } else {
     const have = spendable(acct);
-    if (acct.linked) left.append(num(have === null ? '…' : have), ' left');
-    else left.append(num(acct.free), ` of ${acct.freeLimit || 3} free`);
-    // The offer appears next to the count only once the count is low enough to
-    // matter — before that it would just be noise on every video.
-    if (isLow(acct)) {
+    if (have === null) left.append(num('…'), ' credits left');
+    else if (have === 0) left.append('No credits left');
+    else left.append(num(have), ` credit${have === 1 ? '' : 's'} left`);
+    // The offer appears next to the count only once it matters: the count is
+    // low, or this video costs more than is left. Before that it would just
+    // be noise on every video.
+    if (isLow(acct) || (duration !== null && have !== null && !canAfford(acct, n))) {
       const more = document.createElement('button');
       more.type = 'button';
       more.className = 'yt-sum-more';
@@ -721,7 +732,7 @@ async function runAnalysis(focus = 'summary') {
   // hang, so the label says what is happening.
   let joining = false;
   const stall = setTimeout(() => {
-    if (!joining && getVideoId() === meta.videoId) setText('yt-sum-loading-label', 'Still reading — long videos take about a minute');
+    if (!joining && getVideoId() === meta.videoId) setText('yt-sum-loading-label', 'Still reading. Long videos take a minute or two.');
   }, 40000);
 
   try {
@@ -766,7 +777,7 @@ async function runAnalysis(focus = 'summary') {
     lastChapters = res.chapters || [];
     lastClips = res.clips || [];
     lastVideoId = meta.videoId;
-    showResult(res.summary);
+    showResult(res.summary, res.coveredSec);
     renderChapters(lastChapters);
     renderClips(lastClips);
     selectTab(focus);
@@ -792,10 +803,10 @@ async function paintLoadingNote() {
   note.hidden = true;
   let a = null;
   try { a = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' }); } catch { return; }
-  if (!a || a.linked || !a.signedIn) return;
+  if (!a || !a.signedIn) return;
   const n = creditsFor(videoDuration());
-  if (a.free !== n) return;
-  note.textContent = 'Using your last free video';
+  if (spendable(a) !== n) return;
+  note.textContent = n === 1 ? 'Using your last credit' : `Using your last ${n} credits`;
   note.hidden = false;
 }
 
@@ -806,8 +817,8 @@ async function paintResultNudge() {
   if (!a || spendable(a) !== 0 || getVideoId() !== videoId || !chrome.runtime?.id) return;
   const back = futureDate(a.resetsOn);
   setText('yt-sum-nudge-text', a.linked
-    ? 'No videos left'
-    : `No free videos left${back ? ` · resets ${back}` : ''}`);
+    ? 'No credits left'
+    : `No free credits left${back ? ` · back to 3 on ${back}` : ''}`);
   const box = document.getElementById('yt-sum-nudge');
   if (box) box.hidden = false;
 }
@@ -859,36 +870,42 @@ function showPaywall(res) {
   const needed = res.needed || creditsFor(videoDuration());
   stopConfirming();
   paywall = { kind: res.error, needed, key: accountKey(a) };
-  const short = `Needs ${needed} · `;
-  let title = 'No videos left';
+  // Someone with some credits, but fewer than this video needs, is not "out":
+  // they are told the price, what they have, and both ways forward.
+  const shortBy = (have) => `This video needs ${creditWord(needed)} and you have ${have}. Buy more credits, or try a shorter video.`;
+  let title = 'No credits left';
   let msg = '';
   let hint = '';
   if (res.error === 'MORE') {
-    title = 'More videos';
+    title = 'Get more credits';
     const have = spendable(a);
     // Signed out there is no balance to quote.
-    msg = !a.signedIn ? ''
-      : !a.linked ? `${a.free ?? '…'} of ${a.freeLimit || 3} free left`
-      : have === null ? '' : `${videoWord(have)} left`;
+    msg = !a.signedIn || have === null ? '' : `${creditWord(have)} left`;
   } else if (res.error === 'LIMIT_REACHED') {
     const back = futureDate(a.resetsOn);
-    title = a.free > 0 ? 'Not enough left' : 'Free videos used';
-    msg = a.free > 0 ? `${short}${a.free} left` : back ? `Resets ${back}` : '';
-    if (needed === 2) hint = 'A video over 15 minutes counts as 2.';
+    if (a.free > 0) {
+      title = 'Not enough credits';
+      msg = shortBy(a.free);
+    } else {
+      msg = back ? `You get 3 free credits again on ${back}. Or buy more below.` : 'Buy more below.';
+    }
   } else if (res.error === 'NO_CREDITS') {
     const renews = a.status === 'active' ? shortDate(a.renewsAt) : null;
-    // 1 free + 1 paid cannot pay for a video that counts as 2, but it is not "out".
     const have = spendable(a) || 0;
-    if (have) title = 'Not enough left';
-    msg = [have ? `${short}${have} left` : '', renews ? `Renews ${renews}` : ''].filter(Boolean).join(' · ');
-    if (needed === 2) hint = 'A video over 15 minutes counts as 2.';
+    if (have) {
+      title = 'Not enough credits';
+      msg = shortBy(have);
+    } else {
+      msg = renews ? `Your plan renews on ${renews}. Or buy more below.` : 'Buy more below.';
+    }
   }
+  hint = '1 credit for every 30 minutes of video, up to 3 hours.';
   // A subscriber whose card bounced has no videos and, until now, no reason
   // given. That reads as the product breaking rather than as something they
   // can fix, which is the most expensive way to lose someone who already paid.
   if (a.linked && (a.status === 'past_due' || a.status === 'on_hold')) {
     title = 'Your card was declined';
-    msg = 'Update it to get your videos back';
+    msg = 'Update it to get your credits back';
     hint = '';
   }
 
@@ -998,7 +1015,7 @@ function showSignIn(mode, code = '') {
     : signInExpired ? 'Your sign-in expired' : 'Sign in to summarize');
   setText('yt-sum-signin-msg', off
     ? "This version can't sign in, so it can't summarize. Saved summaries still open."
-    : `Free videos need a Google account: ${FREE_CREDITS} a month, on any computer.`);
+    : `Free credits need a Google account: ${FREE_CREDITS} a month, on any computer.`);
   const wait = document.getElementById('yt-sum-signin-wait');
   if (wait) wait.hidden = mode !== 'waiting';
   // Red is for a real failure. Closing Google's window is a choice.
@@ -1052,13 +1069,13 @@ function renderPlans(acct) {
     name.textContent = p.name;
     const credits = document.createElement('span');
     credits.className = 'yt-sum-plan-credits';
-    credits.textContent = `${p.credits} videos`;
+    credits.textContent = `${p.credits} credits`;
     const price = document.createElement('span');
     price.className = 'yt-sum-plan-price';
     price.textContent = p.price;
     const per = document.createElement('small');
     per.textContent = p.per === 'once' ? ' once' : p.per;
-    btn.title = p.per === 'once' ? `${p.credits} videos, once. Use within a year.` : `${p.credits} videos every month.`;
+    btn.title = p.per === 'once' ? `${p.credits} credits, once. Use within a year.` : `${p.credits} credits every month.`;
     price.appendChild(per);
     btn.append(name, credits, price);
     btn.addEventListener('click', () => buy(btn, { type: 'CHECKOUT', plan: p.id }));
@@ -1082,9 +1099,9 @@ function renderPlans(acct) {
     link.className = 'yt-sum-pack-link';
     // A subscriber sees no plans above it, so there is nothing for "or" to follow.
     link.textContent = subscribed
-      ? `Buy ${pack.credits} more videos once — ${pack.price}`
-      : `or buy ${pack.credits} videos once, no subscription — ${pack.price}`;
-    link.title = `${pack.credits} videos for one payment. Use them within a year.`;
+      ? `Buy ${pack.credits} more credits once: ${pack.price}`
+      : `or buy ${pack.credits} credits once, no subscription: ${pack.price}`;
+    link.title = `${pack.credits} credits for one payment. Use them within a year.`;
     link.addEventListener('click', () => buy(link, { type: 'CHECKOUT', plan: pack.id }));
     packWrap.appendChild(link);
     packWrap.hidden = false;
@@ -1116,9 +1133,9 @@ async function buy(btn, message) {
 // Users should never see a raw error code. None of these say whether the
 // video was counted: that is known only from the reply (see showError).
 const ERROR_TEXT = {
-  LIMIT_REACHED: 'Not enough free videos left.',
+  LIMIT_REACHED: 'Not enough free credits left.',
   TIMEOUT: 'Took too long. Try again.',
-  NO_CREDITS: 'No videos left.',
+  NO_CREDITS: 'Not enough credits left.',
   RATE_LIMITED: 'Too many requests. Wait a minute.',
   BILLING_UNAVAILABLE: 'Checkout is down. Try again shortly.',
   NETWORK: 'No connection. Check your internet.',
@@ -1186,7 +1203,7 @@ function showError(err) {
   showState('error');
 }
 
-function showResult(summary) {
+function showResult(summary, coveredSec = null) {
   const list = document.getElementById('yt-sum-takeaways-list');
   list.textContent = '';
   summary.takeaways.forEach((t, i) => {
@@ -1199,7 +1216,13 @@ function showResult(summary) {
     li.append(num, txt);
     list.appendChild(li);
   });
-  setText('yt-sum-full-text', summary.fullSummary);
+  // Past three hours only the start is read. Said where the summary is, so
+  // it is never mistaken for an account of the whole video.
+  const len = videoDuration();
+  const partial = coveredSec && len && len > coveredSec + 60;
+  setText('yt-sum-full-text', partial
+    ? `Covers the first ${lengthLabel(coveredSec)} of this ${lengthLabel(len)} video. ${summary.fullSummary}`
+    : summary.fullSummary);
   showState('result');
   paintSummaryPanel();
   selectTab('summary');

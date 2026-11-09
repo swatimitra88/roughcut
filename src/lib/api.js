@@ -5,17 +5,23 @@ const ACCOUNT_KEY = 'account';
 const SESSION_KEY = 'session';
 
 export const FREE_CREDITS = 3;
-export const LONG_VIDEO_SECONDS = 900;
+export const MAX_VIDEO_SECONDS = 3 * 3600;
+const SEGMENT_SECONDS = 1800;
+const PRICE_GRACE_SECONDS = 60;
 
-// Mirrors the server's rule so the cost can be shown before anyone clicks.
-// The server re-measures the video afterwards and has the final say.
-export const creditsFor = (sec) => (Number.isFinite(sec) && sec > LONG_VIDEO_SECONDS ? 2 : 1);
+// Mirrors the server's rule so the cost can be shown before anyone clicks: one
+// credit for every started 30 minutes, a minute's grace, at most six (three
+// hours, as far as a video is read). The server measures the video itself and
+// has the final say.
+export const creditsFor = (sec) => (Number.isFinite(sec) && sec > 0
+  ? Math.min(MAX_VIDEO_SECONDS / SEGMENT_SECONDS, Math.max(1, Math.ceil((sec - PRICE_GRACE_SECONDS) / SEGMENT_SECONDS)))
+  : 1);
 
 export const PLANS = [
   { id: 'starter',  name: 'Starter',     price: '$5',  per: '/mo',  credits: 20 },
   { id: 'standard', name: 'Standard',    price: '$10', per: '/mo',  credits: 50, best: true },
   { id: 'pro',      name: 'Pro',         price: '$20', per: '/mo',  credits: 120 },
-  { id: 'pack',     name: 'Video pack',  price: '$6',  per: 'once', credits: 20 },
+  { id: 'pack',     name: 'Credit pack', price: '$6',  per: 'once', credits: 20 },
 ];
 
 // Random, one per install. It no longer counts free videos, which belong to
@@ -96,9 +102,11 @@ export async function refreshAccount() {
   return data.error ? { ...(await getAccount()), error: data.error } : getAccount();
 }
 
-// The server gives Gemini two minutes; this is the outer bound, so a request
+// A three-hour video is up to half a minute measuring, two minutes reading its
+// parts side by side and one merging them. This is the outer bound, kept under
+// the five minutes Chrome lets a service worker wait on one fetch, so a request
 // that is genuinely lost ends in a message instead of a spinner that never stops.
-const REQUEST_TIMEOUT_MS = 150000;
+const REQUEST_TIMEOUT_MS = 280000;
 
 export async function post(kind, payload, { mirror = true } = {}) {
   const installId = await getInstallId();

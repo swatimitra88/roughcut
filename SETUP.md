@@ -211,7 +211,7 @@ Sign-in replaced them. Left on, Dodo keeps emailing buyers a key that nothing
 accepts.
 
 In the Dodo dashboard, set **license keys off** for all four products: Starter,
-Standard, Pro and the video pack. Then confirm:
+Standard, Pro and the credit pack. Then confirm:
 
 ```
 https://roughcut-api.roughcut-aria.workers.dev/admin/dodo-check?k=<ADMIN_TOKEN>
@@ -352,7 +352,7 @@ With the published ID allowlisted and the Worker deployed:
 
 1. Load the unpacked extension, open a YouTube video and press Summarize.
    The panel asks you to sign in; a Google account chooser appears, and after
-   it the summary runs and the panel shows 2 of 3 free (on an account that has
+   it the summary runs and the panel shows 2 credits left (on an account that has
    not used any this month). No `FORBIDDEN_ORIGIN`.
 2. Click a plan. Dodo's checkout opens without another sign-in, because you
    are already signed in.
@@ -363,7 +363,7 @@ With the published ID allowlisted and the Worker deployed:
    `/v1/dodo/webhook` too; an earlier draft of this guide gave the wrong path.
 4. Sign in on a **second browser profile** with the same Google account.
    Confirm the plan is there and that the free count matches the first
-   profile (2 of 3 free, not a fresh 3 of 3). Free videos belong to the
+   profile (2 credits left, not a fresh 3). Free credits belong to the
    account, and this is the only way to know that works.
 5. Sign in with a Google account that is **not** the project owner and is not
    listed anywhere in the Cloud console. It must go straight through. An
@@ -434,7 +434,7 @@ removes every row and tombstones a hash of the uid so a still-valid session
 token cannot recreate the account. A fresh Google sign-in lifts the tombstone
 (it blocks old tokens, not the person), and tombstones expire after 60 days.
 The rows include the account's free-video count, so someone who signs in again
-in the same month starts with 3 free videos.
+in the same month starts with 3 free credits.
 
 **Spend ceiling.** `DAILY_CALL_CAP` in `wrangler.toml` is the most free Gemini
 calls the Worker will make in a day, and therefore the most the free tier can
@@ -442,7 +442,7 @@ cost: roughly $0.06 a video, so 300 is about $18 a day worst case. Raise it as
 paying customers justify it, and keep a Google Cloud budget alert on the Gemini
 project as the backstop.
 
-Free videos are limited per Google account, and nothing limits how many
+Free credits are limited per Google account, and nothing limits how many
 accounts one person holds (the per-network cap is gone), so this cap is the
 only bound on total free spend. Someone with many accounts can use up the
 day's free budget for everyone. That shows up as free users seeing "Busy right

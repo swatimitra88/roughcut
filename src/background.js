@@ -181,6 +181,7 @@ let libraryWrites = Promise.resolve();
 function keepResult(videoId, entry, res) {
   libraryWrites = libraryWrites.then(() => updateLibraryEntry(entry && entry.videoId ? entry : { videoId }, {
     summary: res.summary, chapters: res.chapters || [], clips: res.clips || [], model: res.model,
+    coveredSec: res.coveredSec || null,
   })).catch(err => console.error('library write failed', videoId, err && err.message));
   return libraryWrites;
 }

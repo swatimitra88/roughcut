@@ -448,12 +448,12 @@ function renderSelectBar() {
     batchNote ? batchNote
     : blocked && (pending || done >= 2) ? NO_SIGNIN_TEXT
     : done > MAX_COMBINE ? `Max ${MAX_COMBINE} to combine`
-    : pending ? (signedIn ? 'Over 15 min counts as 2' : '3 free a month with Google · over 15 min counts as 2')
+    : pending ? (signedIn ? '1 credit per 30 min of video' : '3 free credits a month with Google · 1 per 30 min of video')
     : done === 1 ? 'Combine needs 2 summaries' : '';
 }
 
 // A video is paid wholly from the free or wholly from the paid balance, never
-// both, so refusing one that counts as 2 says nothing about the next one.
+// both, so refusing a long one says nothing about a shorter one next.
 function canAffordOne(a) {
   return (a?.free ?? 0) >= 1 || Boolean(a?.linked && typeof a.paid === 'number' && a.paid >= 1);
 }
@@ -468,7 +468,7 @@ async function summarizeSelected() {
   resumeAction = null;
   const btn = $('act-summarize');
   btn.disabled = true;
-  let n = 0, done = 0, needsTwo = 0, failed = 0, gone = 0;
+  let n = 0, done = 0, tooLong = 0, failed = 0, gone = 0;
   let stoppedBy = null;
   let signedOut = false;
   try {
@@ -490,9 +490,10 @@ async function summarizeSelected() {
           signedOut = true;
           break;
         } else if (PAYWALL.has(res?.error)) {
-          // A refused video that counts as 1 means nothing cheaper is left to try.
-          if (res.needed !== 1 && canAffordOne(res.account)) {
-            needsTwo++;
+          // A refused video that costs 1 means nothing cheaper is left to try;
+          // one that costs more may just be longer than what is left.
+          if (res.needed > 1 && canAffordOne(res.account)) {
+            tooLong++;
             continue;
           }
           stoppedBy = res.error;
@@ -512,8 +513,8 @@ async function summarizeSelected() {
     batchNote = `Signed out · ${done} of ${total} done`;
   } else {
     const bits = [stoppedBy ? `${done} of ${total} done` : `${done} done`];
-    // Each of these counts as 2 and only 1 was left, so length is the reason.
-    if (needsTwo) bits.push(`${needsTwo} skipped (over 15 min)`);
+    // Each of these costs more credits than were left, so length is the reason.
+    if (tooLong) bits.push(`${tooLong} skipped (not enough credits)`);
     if (failed) bits.push(`${failed} failed`);
     batchNote = total ? bits.join(' · ') : '';
   }
@@ -906,8 +907,8 @@ const SIGNIN_STOP = new Set([...SIGNIN_NEEDED, 'SIGNIN_UNAVAILABLE']);
 // A build without a Google client id. Known before anything is pressed.
 const NO_SIGNIN_TEXT = "Sign-in isn't available in this version.";
 const ERRORS = {
-  LIMIT_REACHED: 'Free videos used up.',
-  NO_CREDITS: 'No videos left.',
+  LIMIT_REACHED: 'Not enough free credits left.',
+  NO_CREDITS: 'Not enough credits left.',
   RATE_LIMITED: 'Too many tries. Try later.',
   BILLING_UNAVAILABLE: 'Checkout is down. Try again shortly.',
   NETWORK: 'No connection. Check your internet.',
@@ -987,7 +988,7 @@ function paintPlan() {
   const subscribed = linked && LIVE.has(a.status) && PLAN_NAMES[a.plan];
   const total = paid + a.free;
   const shown = paidKnown ? total : '…';
-  const left = `${shown} video${shown === 1 ? '' : 's'} left`;
+  const left = shown === 0 ? 'No credits left' : `${shown} credit${shown === 1 ? '' : 's'} left`;
 
   $('app').classList.toggle('is-paid', linked);
   $('pro-badge').hidden = !subscribed;
@@ -998,7 +999,7 @@ function paintPlan() {
   if (!signedIn) {
     $('plan-label').textContent = 'Account';
     $('plan-name').textContent = 'Not signed in';
-    $('plan-sub').textContent = configured ? '3 free videos a month with Google' : "Sign-in isn't available in this version";
+    $('plan-sub').textContent = configured ? '3 free credits a month with Google' : "Sign-in isn't available in this version";
     $('plan-text').title = '';
   } else {
     $('plan-label').textContent = subscribed ? 'Current plan' : 'Balance';
@@ -1006,11 +1007,11 @@ function paintPlan() {
     const bits = [];
     if (subscribed) bits.push(left, planState(a));
     else if (!linked) {
-      bits.push(`${a.free} of ${limit} free`);
-      if (a.free < limit && a.resetsOn) bits.push(`resets ${shortDate(a.resetsOn)}`);
+      bits.push(left);
+      if (a.free < limit && a.resetsOn) bits.push(`back to ${limit} free on ${shortDate(a.resetsOn)}`);
     }
     $('plan-sub').textContent = bits.filter(Boolean).join(' · ');
-    $('plan-text').title = linked ? `${paidKnown ? paid : '…'} paid · ${a.free} of ${limit} free this month` : '';
+    $('plan-text').title = linked ? `${paidKnown ? paid : '…'} paid · ${a.free} of ${limit} free this month · 1 credit per 30 min of video` : '1 credit per 30 min of video';
   }
   $('plan-manage').hidden = !subscribed;
   // With a plan, the only thing left to buy is a Pack.
@@ -1034,10 +1035,10 @@ function paintPlan() {
     const b = el('button', 'plan' + (p.best ? ' is-best' : ''));
     b.type = 'button';
     b.appendChild(el('span', 'plan-name', p.name));
-    b.appendChild(el('span', 'plan-credits', `${p.credits} videos`));
+    b.appendChild(el('span', 'plan-credits', `${p.credits} credits`));
     const price = el('span', 'plan-price', p.price);
     price.appendChild(el('small', null, p.per === 'once' ? ' once' : p.per));
-    b.title = p.per === 'once' ? `${p.credits} videos, once. Use within a year.` : `${p.credits} videos every month.`;
+    b.title = p.per === 'once' ? `${p.credits} credits, once. Use within a year.` : `${p.credits} credits every month.`;
     b.appendChild(price);
     b.addEventListener('click', () => billing(b, { type: 'CHECKOUT', plan: p.id }));
     list.appendChild(b);
@@ -1051,11 +1052,11 @@ function paintPlan() {
   packWrap.hidden = true;
   if (pack) {
     const label = subscribed
-      ? `Buy ${pack.credits} more videos once — ${pack.price}`
-      : `or buy ${pack.credits} videos once, no subscription — ${pack.price}`;
+      ? `Buy ${pack.credits} more credits once: ${pack.price}`
+      : `or buy ${pack.credits} credits once, no subscription: ${pack.price}`;
     const link = el('button', 'plan-link', label);
     link.type = 'button';
-    link.title = `${pack.credits} videos for one payment. Use them within a year.`;
+    link.title = `${pack.credits} credits for one payment. Use them within a year.`;
     link.addEventListener('click', () => billing(link, { type: 'CHECKOUT', plan: pack.id }));
     packWrap.appendChild(link);
     packWrap.hidden = false;
@@ -1065,16 +1066,17 @@ function paintPlan() {
   $('settings-credits-text').textContent =
     !signedIn ? 'Not signed in'
     : subscribed ? `${PLAN_NAMES[a.plan]} · ${shown} left`
-    : linked ? left
-    : `${a.free} of ${limit} free`;
+    : left;
 
   const fc = $('footer-credits');
   fc.textContent = '';
   if (!signedIn) {
-    fc.append(configured ? '3 free videos a month' : 'Sign-in unavailable');
+    fc.append(configured ? '3 free credits a month' : 'Sign-in unavailable');
+  } else if (shown === 0) {
+    fc.append('No credits left');
   } else {
     fc.appendChild(el('span', 'n', String(shown)));
-    fc.append(linked ? ` video${shown === 1 ? '' : 's'} left` : ` of ${limit} free`);
+    fc.append(` credit${shown === 1 ? '' : 's'} left`);
   }
   const get = $('footer-get');
   get.textContent = !signedIn ? 'Sign in' : subscribed ? 'Top up' : 'Get more';
@@ -1100,19 +1102,19 @@ function paintCreditNudge(a, total) {
   let body = '';
   if (!signedIn && configured) {
     title = 'Sign in to start';
-    body = (signInMsg && signInMsg.text) || '3 free videos a month with your Google account';
+    body = (signInMsg && signInMsg.text) || '3 free credits a month with your Google account';
   } else if (!signedIn) {
     title = "Sign-in isn't available";
     body = 'Summaries need a Google sign-in';
   } else if (!linked && a.free === 0) {
     const back = shortDate(a.resetsOn);
-    title = 'No free videos left';
-    body = back ? `Resets ${back}` : from;
+    title = 'No free credits left';
+    body = back ? `Back to 3 on ${back}` : from;
   } else if (!linked && a.free === 1) {
-    title = '1 free video left';
+    title = '1 free credit left';
     body = from;
   } else if (linked && total !== null && total <= 3) {
-    title = total === 0 ? 'No videos left' : `${total} video${total === 1 ? '' : 's'} left`;
+    title = total === 0 ? 'No credits left' : `${total} credit${total === 1 ? '' : 's'} left`;
     body = a.status === 'active' && a.renewsAt ? `Renews ${shortDate(a.renewsAt)}` : '';
   }
   box.hidden = !title;
@@ -1159,7 +1161,7 @@ function paintAccount() {
   const configured = signInConfigured();
   who.textContent = signedIn
     ? (account.email ? `Signed in as ${account.email}` : 'Signed in with Google')
-    : configured ? 'Your free videos and plan follow your Google account, on any computer' : '';
+    : configured ? 'Your free credits and plan follow your Google account, on any computer' : '';
   out.hidden = !signedIn;
   const signin = $('plan-signin');
   signin.hidden = signedIn || !configured;

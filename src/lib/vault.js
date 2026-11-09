@@ -163,7 +163,9 @@ export async function syncAll(handle, entries) {
 }
 
 const NUDGE_KEY = 'vault_nudge_dismissed';
-const NUDGE_AFTER = 3;
+// Asked once the first summary is in: the moment someone has just seen what
+// is worth keeping.
+const NUDGE_AFTER = 1;
 
 // chrome.storage.local caps at ~10MB without unlimitedStorage. With it the cap
 // is gone, but usage is still worth surfacing — a bloated profile is slow.
