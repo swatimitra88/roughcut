@@ -893,7 +893,7 @@ function showPaywall(res) {
     title = 'Get more credits';
     const have = spendable(a);
     // Signed out there is no balance to quote.
-    msg = !a.signedIn || have === null ? '' : `${creditWord(have)} left`;
+    msg = !a.signedIn || have === null ? '' : have === 0 ? 'No credits left' : `${creditWord(have)} left`;
   } else if (res.error === 'LIMIT_REACHED') {
     const back = futureDate(a.resetsOn);
     if (a.free > 0) {
@@ -909,7 +909,11 @@ function showPaywall(res) {
       title = 'Not enough credits';
       msg = shortBy(have);
     } else {
-      msg = renews ? `Your plan renews on ${renews}. Or buy more below.` : 'Buy more below.';
+      const plan = PLANS.find(p => p.id === a.plan && p.per !== 'once');
+      const bigger = plan && a.status === 'active' && PLANS.some(p => p.per !== 'once' && p.credits > plan.credits);
+      msg = [plan ? `You've used this month's ${plan.credits} ${plan.name} credits.` : '',
+        renews ? `More on ${renews}.` : '',
+        bigger ? 'Upgrade for more each month, or buy 20 once.' : 'Buy 20 more once below.'].filter(Boolean).join(' ');
     }
   }
   hint = '1 credit for every 30 minutes of video, up to 3 hours.';
@@ -1067,16 +1071,24 @@ function renderPlans(acct) {
   if (packWrap) { packWrap.textContent = ''; packWrap.hidden = true; }
   if (err) err.hidden = true;
   const subscribed = acct.linked && ['active', 'on_hold', 'past_due'].includes(acct.status);
+  const current = subscribed ? PLANS.find(p => p.id === acct.plan && p.per !== 'once') : null;
+  // As other subscriptions do: a subscriber in good standing sees their own
+  // plan marked and the bigger ones offered as upgrades. A second
+  // subscription would bill twice, so the switch happens on Dodo's account
+  // page, which credits the unused part of the old plan.
+  const canUpgrade = Boolean(current) && acct.status === 'active';
 
   for (const p of PLANS) {
-    // The one-off pack buys the same 20 videos as Starter for a dollar more,
+    // The one-off pack buys the same 20 credits as Starter for a dollar more,
     // because it does not renew. Lined up beside the plans that reads as a
     // pricing mistake, so it sits underneath as a quiet alternative instead.
     if (p.per === 'once') continue;
-    if (subscribed) continue;
+    if (subscribed && !(canUpgrade && p.credits >= current.credits)) continue;
+    const isCurrent = canUpgrade && p.id === current.id;
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'yt-sum-plan' + (p.best && !subscribed ? ' is-best' : '');
+    btn.className = 'yt-sum-plan' + (subscribed ? (isCurrent ? ' is-current' : ' is-upgrade') : (p.best ? ' is-best' : ''));
+    if (isCurrent) btn.disabled = true;
     const name = document.createElement('span');
     name.className = 'yt-sum-plan-name';
     name.textContent = p.name;
@@ -1088,10 +1100,12 @@ function renderPlans(acct) {
     price.textContent = p.price;
     const per = document.createElement('small');
     per.textContent = p.per === 'once' ? ' once' : p.per;
-    btn.title = p.per === 'once' ? `${p.credits} credits, once. Use within a year.` : `${p.credits} credits every month.`;
+    btn.title = isCurrent ? 'Your current plan'
+      : subscribed ? `Opens your account page on Dodo Payments: choose Change plan there. ${p.credits} credits every month.`
+      : p.per === 'once' ? `${p.credits} credits, once. Use within a year.` : `${p.credits} credits every month.`;
     price.appendChild(per);
     btn.append(name, credits, price);
-    btn.addEventListener('click', () => buy(btn, { type: 'CHECKOUT', plan: p.id }));
+    if (!isCurrent) btn.addEventListener('click', () => buy(btn, subscribed ? { type: 'OPEN_PORTAL' } : { type: 'CHECKOUT', plan: p.id }));
     wrap.appendChild(btn);
   }
 

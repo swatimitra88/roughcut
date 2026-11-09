@@ -222,6 +222,22 @@ re-enabling them later will not go unnoticed.
 
 ---
 
+### Let subscribers upgrade
+
+When a subscriber runs out, Roughcut offers the bigger plans as **Upgrade**.
+The button opens the customer's Dodo account page, where they pick the new
+plan; Dodo credits the unused part of the old one, charges the difference
+and grants the extra credits for the rest of the month. The Worker needs no
+change: it records whatever plan Dodo reports after the switch. In the Dodo
+dashboard, in test mode now and again in live mode:
+
+1. **Settings → Subscriptions → Allow Subscription Updates**: on.
+2. Create a **Product Collection** holding Starter, Standard and Pro (not the
+   one-time pack). Plan changes only work between products in one collection.
+
+Check it in test mode: buy Starter with a test card, use up the credits,
+press Upgrade on Standard, and confirm the account page offers Change plan.
+
 ## 6. Go live on payments
 
 The Worker still points at Dodo's **test** mode (`DODO_MODE = "test"`), so real cards

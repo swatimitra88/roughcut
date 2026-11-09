@@ -1327,3 +1327,11 @@ html.is-welcome #app { width: 400px; border: 1px solid var(--yts-border); border
 #welcome-extra[hidden] { display: none; }
 #welcome-youtube { height: 34px; padding: 0 16px; font-size: 13px; }
 #welcome-extra .welcome-tip { font-size: 12px; margin: 0; }
+
+/* A subscriber's own plan, and the bigger ones offered as upgrades. */
+.plan.is-current { cursor: default; opacity: 0.75; }
+.plan.is-current .plan-name::after, .plan.is-upgrade .plan-name::after {
+  margin-left: 8px; font-size: 9.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; vertical-align: 1px;
+}
+.plan.is-current .plan-name::after { content: "Current"; color: var(--yts-text-muted); }
+.plan.is-upgrade .plan-name::after { content: "Upgrade"; color: var(--yts-em-400, #34d399); }

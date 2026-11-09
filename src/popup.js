@@ -1015,7 +1015,11 @@ function paintPlan() {
   }
   $('plan-manage').hidden = !subscribed;
   // With a plan, the only thing left to buy is a Pack.
-  $('plans-label').textContent = subscribed ? 'Top up' : 'Plans';
+  // A subscriber with a bigger plan to move to still sees Plans; on the top
+  // plan, or with a payment problem, only the one-off pack is left: Top up.
+  const ownCredits = PLANS.find(q => q.id === a.plan && q.per !== 'once')?.credits;
+  const biggerExists = subscribed && a.status === 'active' && ownCredits && PLANS.some(q => q.per !== 'once' && q.credits > ownCredits);
+  $('plans-label').textContent = !subscribed || biggerExists ? 'Plans' : 'Top up';
   $('plan-failed').hidden = !signedIn || a.checkout !== 'failed';
   // The meter measures the free allowance; a paid balance has no ceiling to
   // fill, and signed out there is no allowance yet.
@@ -1026,21 +1030,28 @@ function paintPlan() {
 
   const list = $('plan-list');
   list.textContent = '';
+  const current = subscribed ? PLANS.find(p => p.id === a.plan && p.per !== 'once') : null;
+  const canUpgrade = Boolean(current) && a.status === 'active';
   for (const p of PLANS) {
-    // A second subscription would bill twice; switching happens in "Manage plan".
-    if (subscribed) continue;
+    // A second subscription would bill twice, so a subscriber sees their own
+    // plan marked and only bigger ones, which switch on Dodo's account page.
+    if (subscribed && !(canUpgrade && p.per !== 'once' && p.credits >= current.credits)) continue;
     // The one-off pack goes under the plans, not beside them — the sidebar's
     // reasoning applies here too: $6 once next to $5 a month reads as a mistake.
     if (p.per === 'once') continue;
-    const b = el('button', 'plan' + (p.best ? ' is-best' : ''));
+    const isCurrent = canUpgrade && p.id === current.id;
+    const b = el('button', 'plan' + (subscribed ? (isCurrent ? ' is-current' : ' is-upgrade') : (p.best ? ' is-best' : '')));
     b.type = 'button';
+    if (isCurrent) b.disabled = true;
     b.appendChild(el('span', 'plan-name', p.name));
     b.appendChild(el('span', 'plan-credits', `${p.credits} credits`));
     const price = el('span', 'plan-price', p.price);
     price.appendChild(el('small', null, p.per === 'once' ? ' once' : p.per));
-    b.title = p.per === 'once' ? `${p.credits} credits, once. Use within a year.` : `${p.credits} credits every month.`;
+    b.title = isCurrent ? 'Your current plan'
+      : subscribed ? `Opens your account page on Dodo Payments: choose Change plan there. ${p.credits} credits every month.`
+      : p.per === 'once' ? `${p.credits} credits, once. Use within a year.` : `${p.credits} credits every month.`;
     b.appendChild(price);
-    b.addEventListener('click', () => billing(b, { type: 'CHECKOUT', plan: p.id }));
+    if (!isCurrent) b.addEventListener('click', () => billing(b, subscribed ? { type: 'OPEN_PORTAL' } : { type: 'CHECKOUT', plan: p.id }));
     list.appendChild(b);
   }
 

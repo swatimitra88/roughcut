@@ -1609,3 +1609,12 @@
   color: var(--yts-gold-300);
   white-space: nowrap;
 }
+
+/* A subscriber's own plan, and the bigger ones offered as upgrades. */
+#yt-summarizer-sidebar .yt-sum-plan.is-current { cursor: default; opacity: 0.75; }
+#yt-summarizer-sidebar .yt-sum-plan.is-current .yt-sum-plan-name::after,
+#yt-summarizer-sidebar .yt-sum-plan.is-upgrade .yt-sum-plan-name::after {
+  margin-left: 8px; font-size: 9.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; vertical-align: 1px;
+}
+#yt-summarizer-sidebar .yt-sum-plan.is-current .yt-sum-plan-name::after { content: "Current"; color: var(--yts-text-muted); }
+#yt-summarizer-sidebar .yt-sum-plan.is-upgrade .yt-sum-plan-name::after { content: "Upgrade"; color: var(--yts-em-400, #34d399); }
