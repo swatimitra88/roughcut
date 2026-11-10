@@ -1091,7 +1091,8 @@ function paintPlan() {
     fc.append(` credit${shown === 1 ? '' : 's'} left`);
   }
   const get = $('footer-get');
-  get.textContent = !signedIn ? 'Sign in' : subscribed ? 'Top up' : 'Get more';
+  // Same word as the nudge beside it: anyone who has paid before tops up.
+  get.textContent = !signedIn ? 'Sign in' : linked ? 'Top up' : 'Get more';
   get.disabled = !signedIn && signingIn;
   syncFooterGet();
   paintAccount();
