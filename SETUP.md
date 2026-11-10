@@ -226,17 +226,32 @@ re-enabling them later will not go unnoticed.
 
 When a subscriber runs out, Roughcut offers the bigger plans as **Upgrade**.
 The button opens the customer's Dodo account page, where they pick the new
-plan; Dodo credits the unused part of the old one, charges the difference
-and grants the extra credits for the rest of the month. The Worker needs no
-change: it records whatever plan Dodo reports after the switch. In the Dodo
-dashboard, in test mode now and again in live mode:
+plan and pay only for the days left in the month. The Worker needs no change:
+it records whatever plan Dodo reports after the switch. In the Dodo dashboard,
+in test mode (done 11 Nov 2026) and again in live mode:
 
-1. **Settings → Subscriptions → Allow Subscription Updates**: on.
-2. Create a **Product Collection** holding Starter, Standard and Pro (not the
-   one-time pack). Plan changes only work between products in one collection.
+1. **Settings → Subscriptions**:
+   - **Allow Subscription Updates**: on.
+   - **Allow Multiple Subscriptions**: off. The Worker keeps one plan per
+     customer, so a second live plan would be billed but grant nothing.
+   - **Default upgrade & downgrade behavior**:
+     - Upgrade: starts **Immediately**, charged **Prorated, keep billing date**.
+       This is the only mode Dodo documents as granting the bigger plan's
+       extra credits for the time left.
+     - Downgrade: starts **Next billing date**, charged **Do not bill**.
+       "Difference immediately" would store the whole price gap as credit
+       against later renewals.
+     - If the payment fails: **Prevent plan change**. "Apply anyway" moves
+       the customer up and then puts the whole subscription on hold.
+2. **Products → Collections → Create Collection**: name `Roughcut plans`,
+   brand RoughCut, products Starter, Standard and Pro (not the one-time pack),
+   behaviour left on "Inherit from business". Plan changes only work between
+   products in one collection. Test-mode id: `<pdc_...>`.
 
-Check it in test mode: buy Starter with a test card, use up the credits,
-press Upgrade on Standard, and confirm the account page offers Change plan.
+Dodo's docs don't say how many credits a mid-month upgrade grants, so check
+it in test mode: buy Starter with a test card, use some credits, press
+Upgrade on Standard, change plan on the account page, then compare the
+balance before and after.
 
 ## 6. Go live on payments
 
