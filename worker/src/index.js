@@ -1622,13 +1622,22 @@ async function dodoCheck(env) {
     if (p.status !== 200) { problems.push(`${plan}: HTTP ${p.status}`); continue; }
     const d = p.data;
     const ce = (d.credit_entitlements || []).find(x => x.credit_entitlement_id === env.DODO_CREDIT_ID);
+    // discount_bps is current (1050 = 10.5%); discount is the older whole-percent field.
+    const discountPct = d.price.discount_bps != null ? Number(d.price.discount_bps) / 100 : Number(d.price.discount) || 0;
+    const taxInclusive = d.price.tax_inclusive ?? d.tax_inclusive ?? null;
     products[plan] = {
       name: d.name, price: d.price.price / 100, recurring: d.is_recurring,
       every: d.is_recurring ? `${d.price.payment_frequency_count} ${d.price.payment_frequency_interval}` : null,
       credits: ce ? Number(ce.credits_amount) : 0, creditsExpireDays: ce ? ce.expires_after_days : null,
       licenseKeys: d.license_key_enabled, activations: d.license_key_activations_limit,
+      taxInclusive, discountPct,
     };
     if (!ce) problems.push(`${plan}: grants no video credits`);
+    // The panel, site and listing quote one price ($5 a month, $6 once). Tax
+    // added on top or a product discount makes checkout disagree with that, and
+    // "Copy to Live Mode" is the easy moment for either to slip in unnoticed.
+    if (taxInclusive === false) problems.push(`${plan}: tax is added on top of $${d.price.price / 100} — tick Tax Inclusive Pricing`);
+    if (discountPct > 0) problems.push(`${plan}: ${discountPct}% discount on the product — buyers pay less than the advertised $${d.price.price / 100}`);
     // Sign-in replaced them. Left on, Dodo keeps emailing buyers a key that
     // nothing accepts, and re-enabling it later would otherwise go unnoticed.
     if (d.license_key_enabled) problems.push(`${plan}: license keys on — turn them off, sign-in replaced them`);
