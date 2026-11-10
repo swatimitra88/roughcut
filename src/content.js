@@ -460,6 +460,9 @@ async function restoreFromLibrary() {
     lastVideoId = videoId;
     if (lastChapters.length) { renderChapters(lastChapters); }
     if (lastClips.length) { renderClips(lastClips); }
+    // The result was drawn above before this video was recorded as the one on
+    // screen, so the footer (Copy, .txt, .md, Open in) judged it empty and hid.
+    paintFooter();
     if (!saved.summary && (saved.chapters?.length || saved.clips?.length)) {
       showState('result');
       paintSummaryPanel();
