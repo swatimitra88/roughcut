@@ -275,7 +275,11 @@ applying the day the private YouTube endpoint came out of `src/lib/heatmap.js`, 
 apply again if it ever went back in.
 
 1. In Dodo, create the four products and the credit entitlement in **live**
-   mode, and create a live webhook pointing at
+   mode (each product's ⋮ menu has **Copy to Live Mode**). Tick **Tax
+   Inclusive Pricing** on all four, so buyers pay exactly the $5 / $10 / $20 /
+   $6 the panel and site show. Repeat the subscription settings and the
+   `Roughcut plans` collection from *Let subscribers upgrade* above. Then
+   create a live webhook pointing at
    `https://roughcut-api.roughcut-aria.workers.dev/v1/dodo/webhook`
    — copy that path exactly. The Worker answers webhooks only at
    `/v1/dodo/webhook`; anything else 404s, and a 404 on a webhook means Dodo
