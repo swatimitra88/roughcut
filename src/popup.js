@@ -411,6 +411,10 @@ function renderSelectBar() {
 
   const picked = selectedEntries();
   const pending = picked.filter(e => !e.summarized).length;
+  // Paid for by this account on another computer: summarizing them here
+  // takes no credits, and the note says how many.
+  const owned = new Set(Array.isArray(account?.owned) ? account.owned : []);
+  const yours = picked.filter(e => !e.summarized && owned.has(e.videoId)).length;
   const done = picked.length - pending;
 
   $('select-count').textContent = `${picked.length} selected`;
@@ -448,7 +452,7 @@ function renderSelectBar() {
     batchNote ? batchNote
     : blocked && (pending || done >= 2) ? NO_SIGNIN_TEXT
     : done > MAX_COMBINE ? `Max ${MAX_COMBINE} to combine`
-    : pending ? (signedIn ? '1 credit per 30 min of video' : `${FREE_CREDITS} free credits a month with Google · 1 per 30 min of video`)
+    : pending ? (signedIn ? `1 credit per 30 min of video${yours ? ` · ${yours} already yours` : ''}` : `${FREE_CREDITS} free credits a month with Google · 1 per 30 min of video`)
     : done === 1 ? 'Combine needs 2 summaries' : '';
 }
 
@@ -1436,7 +1440,7 @@ let reloadTimer = null;
 chrome.storage.onChanged.addListener((changes, area) => {
   // The session token counts as much as the account record: a sign-in or
   // sign-out writes both, and either may be the one that lands last.
-  if (area === 'local' && (changes.account || changes.session)) rereadAccount();
+  if (area === 'local' && (changes.account || changes.session || changes.owned_videos)) rereadAccount();
   const listChanged = (area === 'local' && (changes.library || changes.queue)) || (area === 'session' && changes.running);
   if (!listChanged) return;
   clearTimeout(reloadTimer);

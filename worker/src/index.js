@@ -528,7 +528,19 @@ async function accountSummary(env, who, { full = false, paid } = {}) {
     out.status = cust ? cust.status : null;
     out.renewsAt = cust ? cust.renews_at : null;
   }
+  // Videos this account already paid for, newest first. Reopening one costs
+  // nothing on any computer, so the panel offers "Open summary" there instead
+  // of a price, including on a computer whose library never saw the video.
+  if (full) out.owned = await ownedVideos(env, who);
   return out;
+}
+
+const OWNED_LIST_MAX = 500;
+async function ownedVideos(env, who) {
+  const { results } = await env.DB.prepare(
+    'SELECT video_id FROM unlocks WHERE owner = ?1 AND pending = 0 ORDER BY created_at DESC LIMIT ?2'
+  ).bind(ownerOf(who), OWNED_LIST_MAX).all();
+  return (results || []).map(r => r.video_id);
 }
 
 // After a charge the balance is usually known from Dodo's own reply, so the
@@ -577,6 +589,20 @@ async function claim(env, who, videoId) {
 async function finishClaim(env, who, videoId, credits) {
   await env.DB.prepare('UPDATE unlocks SET pending = 0, credits = ?3, created_at = ?4 WHERE owner = ?1 AND video_id = ?2')
     .bind(ownerOf(who), videoId, credits, Date.now()).run();
+}
+
+// One retry: a lost write here means a paid video is charged again on its
+// next open. Never throws, because the person has paid and gets the answer.
+async function recordPurchase(env, who, videoId, credits) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await finishClaim(env, who, videoId, credits);
+      return;
+    } catch (err) {
+      if (attempt === 1) console.error('PURCHASE NOT RECORDED', videoId, credits, err && err.message);
+      else await new Promise(r => setTimeout(r, 250));
+    }
+  }
 }
 
 async function dropClaim(env, who, videoId) {
@@ -658,7 +684,7 @@ async function handleAnalyze(body, env, ctx, origin, who) {
   // A video someone already paid for costs nothing to reopen.
   if (owned === 'owned' && cached) {
     ctx.waitUntil(bumpHit(env).catch(e => console.error('hit counter failed', e && e.message)));
-    return json({ ...cached, fromCache: true, charged: 0, account: await chargedAccount(env, who, null) }, 200, origin, env);
+    return json({ ...cached, fromCache: true, charged: 0, alreadyYours: true, account: await chargedAccount(env, who, null) }, 200, origin, env);
   }
   if (owned === 'pending') {
     const joined = await joinPending(env, who, videoId, cacheKey, origin);
@@ -724,8 +750,11 @@ async function handleAnalyze(body, env, ctx, origin, who) {
 
   const credits = outcome.stored.credits || creditsFor(hintSec);
   const final = await settle(env, who, c, credits, reqId);
+  // The record that this account owns the video, and what lets a request
+  // waiting on this one hand the answer over. It is the purchase itself, so
+  // it is written before the reply rather than left to background bookkeeping.
+  if (c) await recordPurchase(env, who, videoId, final ? final.n : 0);
   ctx.waitUntil(Promise.all([
-    c ? finishClaim(env, who, videoId, final.n) : null,
     recordCredits(env, final),
     outcome.fromCache ? bumpHit(env) : null,
   ]).catch(e => console.error('result bookkeeping failed', e && e.message)));
@@ -734,6 +763,9 @@ async function handleAnalyze(body, env, ctx, origin, who) {
     ...outcome.stored,
     fromCache: outcome.fromCache,
     charged: final ? final.n : 0,
+    // Paid for before, but the stored copy had expired, so it was read again
+    // at our cost: still free to them.
+    alreadyYours: owned === 'owned',
     account: await chargedAccount(env, who, final),
   }, 200, origin, env);
 }
@@ -849,14 +881,20 @@ async function joinPending(env, who, videoId, cacheKey, origin) {
   const deadline = Date.now() + WAIT_TOTAL_MS;
   while (Date.now() < deadline) {
     await new Promise(r => setTimeout(r, WAIT_STEP_MS));
+    // The claim lives in D1, which is strongly consistent where the cache is
+    // not, and it decides: the answer is handed over only once the request
+    // holding the claim has paid ('owned'). Another account's earlier read can
+    // put this video in the cache while that request is still being refused
+    // for want of credits, so the cache alone proves nothing. No row at all
+    // means the claim was dropped; 'owned' with nothing readable yet means the
+    // cache is catching up, so keep waiting.
+    const state = await ownership(env, who, videoId);
+    if (state === null) return 'gone';
+    if (state !== 'owned') continue;
     const settled = await env.CACHE.get(cacheKey, 'json');
     if (settled) {
       return json({ ...settled, fromCache: true, charged: 0, account: await chargedAccount(env, who, null) }, 200, origin, env);
     }
-    // The claim lives in D1, which is strongly consistent where the cache is
-    // not: no row at all means it was dropped. A finished row ('owned') means
-    // the answer is written and the cache is catching up, so keep waiting.
-    if (await ownership(env, who, videoId) === null) return 'gone';
   }
   return json({ error: 'IN_PROGRESS', charged: 0 }, 503, origin, env, { 'Retry-After': '20' });
 }

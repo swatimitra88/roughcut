@@ -987,6 +987,7 @@
   color: var(--yts-text-faint);
 }
 #yt-summarizer-sidebar .yt-sum-saved-note svg { color: var(--yts-em-400); }
+#yt-summarizer-sidebar #yt-sum-saved-extra[hidden] { display: none; }
 
 /* ── STATES: ERROR / LIMIT / NO KEY ───────────────────────────────────── */
 #yt-summarizer-sidebar .yt-sum-state { padding: 8px 0; }

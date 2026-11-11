@@ -3,6 +3,8 @@ const API_BASE = 'https://roughcut-api.roughcut-aria.workers.dev';
 const INSTALL_ID_KEY = 'install_id';
 const ACCOUNT_KEY = 'account';
 const SESSION_KEY = 'session';
+const OWNED_KEY = 'owned_videos';
+const OWNED_LIST_MAX = 500;
 
 export const FREE_CREDITS = 5;
 export const MAX_VIDEO_SECONDS = 3 * 3600;
@@ -36,12 +38,22 @@ export async function getInstallId() {
 }
 
 export async function getAccount() {
-  const { [ACCOUNT_KEY]: a } = await chrome.storage.local.get(ACCOUNT_KEY);
+  const { [ACCOUNT_KEY]: a, [OWNED_KEY]: owned } = await chrome.storage.local.get([ACCOUNT_KEY, OWNED_KEY]);
   // signedIn has to be seeded: without it the first paint of an already
   // signed-in person reads as signed out. While signedIn is false, `free` is
   // the monthly offer a Google account gets, not a balance anyone holds.
-  return a || { free: FREE_CREDITS, freeLimit: FREE_CREDITS, signedIn: false, email: null, linked: false, paid: null };
+  const acct = a || { free: FREE_CREDITS, freeLimit: FREE_CREDITS, signedIn: false, email: null, linked: false, paid: null };
+  return { ...acct, owned: acct.signedIn && Array.isArray(owned) ? owned : [] };
 }
+
+// The videos this account has paid for live under their own key. markOwned
+// adds to them while a reply may be writing the balance; sharing one stored
+// object, either write could put back the other's stale copy.
+async function writeAccount(acct) {
+  const { owned: _owned, ...rest } = acct;
+  await chrome.storage.local.set({ [ACCOUNT_KEY]: rest });
+}
+const writeOwned = (list) => chrome.storage.local.set({ [OWNED_KEY]: list.slice(0, OWNED_LIST_MAX) });
 
 // The server's session token. Held here rather than anywhere the page can
 // reach, and sent as a bearer token on every call.
@@ -53,9 +65,12 @@ export async function getSession() {
 export async function setSession(token, email) {
   await chrome.storage.local.set({ [SESSION_KEY]: token });
   const prev = await getAccount();
+  // The videos the last account paid for are not this one's; the reply that
+  // follows a sign-in brings this account's own list.
+  await writeOwned([]);
   // A refused token leaves authExpired behind in the stored account; a new
   // session ends that, whether or not the next reply says so.
-  await chrome.storage.local.set({ [ACCOUNT_KEY]: { ...prev, signedIn: true, email: email || null, authExpired: false, renewHint: null } });
+  await writeAccount({ ...prev, signedIn: true, email: email || null, authExpired: false, renewHint: null });
 }
 
 export async function clearSession() {
@@ -65,12 +80,23 @@ export async function clearSession() {
   // videos as much as a paid balance, so the next person on this browser
   // never sees the last one's count, renewal date or failed checkout before
   // their own first reply lands.
-  await chrome.storage.local.set({
-    [ACCOUNT_KEY]: {
-      ...prev, signedIn: false, email: null, linked: false, paid: null, plan: null, status: null,
-      free: FREE_CREDITS, resetsOn: null, renewsAt: null, checkout: null, renewHint: null,
-    },
+  await writeOwned([]);
+  await writeAccount({
+    ...prev, signedIn: false, email: null, linked: false, paid: null, plan: null, status: null,
+    free: FREE_CREDITS, resetsOn: null, renewsAt: null, checkout: null, renewHint: null,
   });
+}
+
+// A video this account has just been given counts as paid for at once, so
+// coming back to it later offers "Open summary" without waiting for the next
+// account refresh. The server's list replaces this one whenever it arrives.
+// `token` is the session the request went out with: if someone signed out
+// or switched accounts while it ran, the video belongs to that other account.
+export async function markOwned(videoId, token) {
+  if (!videoId || !token || await getSession() !== token) return;
+  const prev = await getAccount();
+  if (!prev.signedIn) return;
+  await writeOwned([videoId, ...prev.owned.filter(v => v !== videoId)]);
 }
 
 // The server sends paid: null when it did not look the balance up, which
@@ -86,7 +112,11 @@ async function remember(next) {
   if (next.signedIn === undefined) merged.signedIn = prev.signedIn;
   if (next.signedIn && !next.email) merged.email = prev.email;
   merged.updatedAt = Date.now();
-  await chrome.storage.local.set({ [ACCOUNT_KEY]: merged });
+  // Only a full account reply lists them; a shorter one leaves the last list
+  // in place, and a signed-out one owns nothing.
+  if (next.signedIn === false) await writeOwned([]);
+  else if (Array.isArray(next.owned)) await writeOwned(next.owned.filter(v => typeof v === 'string'));
+  await writeAccount(merged);
 }
 
 export const analyze = (videoId, { durationSec, hotspots } = {}) =>
@@ -153,7 +183,7 @@ export async function post(kind, payload, { mirror = true } = {}) {
     if (refused) {
       await clearSession().catch(() => {});
       const deleted = Boolean(data.accountDeleted || (data.account && data.account.accountDeleted));
-      await chrome.storage.local.set({ [ACCOUNT_KEY]: { ...(await getAccount()), renewHint: deleted ? null : hint } }).catch(() => {});
+      await writeAccount({ ...(await getAccount()), renewHint: deleted ? null : hint }).catch(() => {});
     }
   }
 

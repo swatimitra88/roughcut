@@ -32,10 +32,11 @@ later, or combine several summaries into one overview. Export anything as text o
 Markdown, or keep your whole library as files in a folder on your computer.
 
 Sign in with Google and get 5 free credits a month. A video costs 1 credit for
-every 30 minutes of its length, and the price shows on the button before you
-start. Paid plans start at $5 a month for 20 credits, or buy 20 once for $6 with
-no subscription. Your free credits and your plan follow your Google account to
-any computer.
+every 30 minutes of its length, and the price shows right under the Summarize
+button before you start. Paid plans start at $5 a month for 20 credits, or buy
+20 once for $6 with no subscription. Your free credits, your plan and every video
+you've paid for follow your Google account to any computer, and a video you've
+paid for opens again free.
 
 Roughcut never downloads, stores or redistributes video. Your library is stored
 only in Chrome. Signing in shares only your Google account ID and email address

@@ -201,9 +201,17 @@ async function analyzeTracked(videoId, opts, entry) {
   const release = keepAwake();
   let res;
   try {
+    let token = await api.getSession();
     res = await api.analyze(videoId, opts);
-    if (await renewedAfter(res)) res = await api.analyze(videoId, opts);
-    if (res && !res.error && res.summary) await keepResult(videoId, entry, res);
+    if (await renewedAfter(res)) {
+      token = await api.getSession();
+      res = await api.analyze(videoId, opts);
+    }
+    if (res && !res.error && res.summary) {
+      await keepResult(videoId, entry, res);
+      // The server now holds this video as paid for by the account that asked.
+      await api.markOwned(videoId, token).catch(() => {});
+    }
     return res;
   } finally {
     release();

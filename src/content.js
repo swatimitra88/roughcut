@@ -179,7 +179,7 @@ async function buildSidebar() {
           <svg width="12" height="12" viewBox="0 0 14 14" fill="none">
             <path d="M2 7.5l3.2 3.2L12 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
-          Saved to library
+          <span>Saved to library<span id="yt-sum-saved-extra" hidden> · no credits used</span></span>
         </div>
       </section>
 
@@ -458,8 +458,10 @@ async function restoreFromLibrary() {
     lastChapters = saved.chapters || [];
     lastClips = saved.clips || [];
     lastVideoId = videoId;
-    if (lastChapters.length) { renderChapters(lastChapters); }
-    if (lastClips.length) { renderClips(lastClips); }
+    // A saved summary means the whole analysis ran, so an empty list is a
+    // result ("No standalone clips found"), not an invitation to run it again.
+    if (saved.summary || lastChapters.length) renderChapters(lastChapters);
+    if (saved.summary || lastClips.length) renderClips(lastClips);
     // The result was drawn above before this video was recorded as the one on
     // screen, so the footer (Copy, .txt, .md, Open in) judged it empty and hid.
     paintFooter();
@@ -523,29 +525,33 @@ async function paintCost() {
     return s;
   };
 
-  // The price goes on the button itself, so nobody presses it without seeing
-  // what it costs. No length yet (an ad is playing, or the player has not
-  // loaded): no price is promised.
-  // Past three hours only the start is read, and the button says so at the
-  // moment of paying, not in a note someone might not read.
+  // The button says only what it does; the price sits in the line right under
+  // it, so it is read before the press. Past three hours only the start is
+  // read, and that changes what the press does, so the button says it.
+  // A video this account already paid for, here or on another computer,
+  // reopens for nothing, and its button says so instead of a price.
+  const videoId = getVideoId();
+  const owned = Boolean(acct.signedIn && videoId && Array.isArray(acct.owned) && acct.owned.includes(videoId));
   const tooLong = duration !== null && duration > MAX_VIDEO_SECONDS + 60;
   const btn = document.getElementById('yt-sum-btn');
   if (btn) {
-    btn.textContent = duration === null ? 'Summarize'
-      : tooLong ? `Summarize first ${MAX_VIDEO_SECONDS / 3600}h (${creditWord(n)})`
-      : `Summarize (${creditWord(n)})`;
+    btn.textContent = owned ? 'Open summary'
+      : tooLong ? `Summarize first ${MAX_VIDEO_SECONDS / 3600}h`
+      : 'Summarize';
   }
 
-  // A receipt line: how long the video is on the left, what is left on the right.
+  // A receipt line: what this video costs on the left, what is left on the right.
   const cost = document.createElement('span');
   cost.className = 'yt-sum-usage-side';
   cost.title = '1 credit for every 30 minutes of video, up to 3 hours';
   // One inline run: the side is a flex row, which would trim the spaces
-  // around a numeral sitting mid-phrase.
+  // around a numeral sitting mid-phrase. No length yet (an ad is playing, or
+  // the player has not loaded): no price is promised.
   const run = document.createElement('span');
   run.className = 'yt-sum-usage-run';
-  if (duration === null) run.append('1 credit per 30 min');
-  else run.append(clockLabel(duration), ' video');
+  if (owned) run.append('Already yours · no credits needed');
+  else if (duration === null) run.append('1 credit per 30 min');
+  else run.append(clockLabel(duration), ' video · ', creditWord(n));
   cost.append(run);
 
   const left = document.createElement('span');
@@ -574,7 +580,7 @@ async function paintCost() {
     // The offer appears next to the count only once it matters: the count is
     // low, or this video costs more than is left. Before that it would just
     // be noise on every video.
-    if (isLow(acct) || (duration !== null && have !== null && !canAfford(acct, n))) {
+    if (isLow(acct) || (!owned && duration !== null && have !== null && !canAfford(acct, n))) {
       const more = document.createElement('button');
       more.type = 'button';
       more.className = 'yt-sum-more';
@@ -794,6 +800,12 @@ async function runAnalysis(focus = 'summary') {
     lastClips = res.clips || [];
     lastVideoId = meta.videoId;
     showResult(res.summary, res.coveredSec);
+    // Reopened a video this account paid for before, maybe on another
+    // computer: the line under the result says nothing was taken.
+    if (res.alreadyYours && !res.charged) {
+      const extra = document.getElementById('yt-sum-saved-extra');
+      if (extra) extra.hidden = false;
+    }
     renderChapters(lastChapters);
     renderClips(lastClips);
     selectTab(focus);
@@ -820,6 +832,9 @@ async function paintLoadingNote() {
   let a = null;
   try { a = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' }); } catch { return; }
   if (!a || !a.signedIn) return;
+  // Reopening a video this account already paid for spends nothing.
+  const id = getVideoId();
+  if (id && Array.isArray(a.owned) && a.owned.includes(id)) return;
   const n = creditsFor(videoDuration());
   if (spendable(a) !== n) return;
   note.textContent = n === 1 ? 'Using your last credit' : `Using your last ${n} credits`;
@@ -1267,6 +1282,10 @@ function showResult(summary, coveredSec = null) {
   });
   lastCoverage = { videoId: getVideoId(), text: summary.fullSummary, coveredSec };
   paintCoverage();
+  // Said only for the reply that reopened a video paid for earlier; runAnalysis
+  // turns it on after this.
+  const extra = document.getElementById('yt-sum-saved-extra');
+  if (extra) extra.hidden = true;
   showState('result');
   paintSummaryPanel();
   selectTab('summary');
@@ -1783,6 +1802,9 @@ if (!alreadyRunning()) {
     // or popup asked. Without this, a tab showed "3 of 3 free" after the popup
     // had spent two, and a paywall stayed up after a refund made a video free.
     if (changes.account?.newValue) applyAccount(changes.account.newValue);
+    // A video paid for on another computer, or just now in another tab:
+    // its button turns to "Open summary".
+    if (changes.owned_videos) paintCost();
     // api.js keeps the session token under 'session'. It is written after the
     // account says signed in, so its arrival is when a sign-in made in the
     // popup or another tab can close this panel's prompt.
