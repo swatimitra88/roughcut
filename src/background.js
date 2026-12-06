@@ -2,6 +2,7 @@ import * as api from './lib/api.js';
 import * as auth from './lib/auth.js';
 import { updateLibraryEntry } from './lib/library.js';
 import { removeFromQueue } from './lib/collections.js';
+import { currentOwner, keyFor } from './lib/owner.js';
 
 // Chrome only injects content scripts into pages loaded after install or
 // update, so a YouTube tab that was already open showed nothing until the
@@ -158,12 +159,13 @@ async function renewedAfter(res) {
 // ignored. Writes are queued, since two runs can start or finish together.
 const RUNNING_KEY = 'running';
 let runningWrites = Promise.resolve();
-function markRunning(videoId, entry, on) {
+function markRunning(videoId, entry, on, owner = null) {
   runningWrites = runningWrites.then(async () => {
     const { [RUNNING_KEY]: running = {} } = await chrome.storage.session.get(RUNNING_KEY);
     if (on) {
       running[videoId] = {
-        videoId, startedAt: Date.now(),
+        // Listed only in the popup of the account that started it.
+        videoId, startedAt: Date.now(), owner,
         title: entry?.title || '', channel: entry?.channel || '',
         thumbnail: entry?.thumbnail || '', url: entry?.url || `https://www.youtube.com/watch?v=${videoId}`,
       };
@@ -181,11 +183,11 @@ function markRunning(videoId, entry, on) {
 // stored object, and two runs finishing together each read it, add their
 // video and write it back, so unqueued the second write erased the first.
 let libraryWrites = Promise.resolve();
-function keepResult(videoId, entry, res) {
+function keepResult(videoId, entry, res, owner) {
   libraryWrites = libraryWrites.then(() => updateLibraryEntry(entry && entry.videoId ? entry : { videoId }, {
     summary: res.summary, chapters: res.chapters || [], clips: res.clips || [], model: res.model,
     coveredSec: res.coveredSec || null,
-  })).catch(err => console.error('library write failed', videoId, err && err.message));
+  }, owner)).catch(err => console.error('library write failed', videoId, err && err.message));
   return libraryWrites;
 }
 
@@ -196,19 +198,22 @@ async function analyzeTracked(videoId, opts, entry) {
   // Every analysis needs a Google session. Without one nothing is shown as
   // running and the server is not asked: it would only say the same thing.
   if (!await api.getSession()) return { error: 'SIGNIN_REQUIRED', charged: 0 };
-  await markRunning(videoId, entry, true);
+  await markRunning(videoId, entry, true, await currentOwner().catch(() => null));
   if (++inFlight > 1) overlapped = true;
   const release = keepAwake();
   let res;
   try {
     let token = await api.getSession();
+    // The account asking. Someone may sign out or switch accounts during a
+    // long read; the result still goes to the library of the one who paid.
+    const owner = await currentOwner();
     res = await api.analyze(videoId, opts);
     if (await renewedAfter(res)) {
       token = await api.getSession();
       res = await api.analyze(videoId, opts);
     }
     if (res && !res.error && res.summary) {
-      await keepResult(videoId, entry, res);
+      await keepResult(videoId, entry, res, owner);
       // The server now holds this video as paid for by the account that asked.
       await api.markOwned(videoId, token).catch(() => {});
     }
@@ -232,9 +237,10 @@ async function analyzeTracked(videoId, opts, entry) {
 // a context that no longer exists. The credit is spent either way, so the
 // result is written here, where nothing can go away mid-request.
 async function summarizeQueued(videoId, entry) {
+  const owner = await currentOwner();
   const res = await analyzeTracked(videoId, {}, entry);
   if (res?.error || !res?.summary) return res;
-  await removeFromQueue(videoId).catch(err => console.error('queue update failed', videoId, err && err.message));
+  await removeFromQueue(videoId, owner).catch(err => console.error('queue update failed', videoId, err && err.message));
   return res;
 }
 
@@ -244,13 +250,14 @@ async function summarizeQueued(videoId, entry) {
 async function synthesize(entries) {
   // A combine is charged like an analysis, so it needs the same session.
   if (!await api.getSession()) return { error: 'SIGNIN_REQUIRED', charged: 0 };
+  const owner = await currentOwner();
   let res = await api.synthesize(entries);
   if (await renewedAfter(res)) res = await api.synthesize(entries);
   if (!res?.error && res?.synthesis) {
     const sources = (Array.isArray(entries) ? entries : [])
       .map(e => ({ videoId: e?.videoId, title: e?.title, channel: e?.channel }));
     await chrome.storage.local
-      .set({ last_synthesis: { synthesis: res.synthesis, sources, at: Date.now(), seen: false } })
+      .set({ [keyFor('last_synthesis', owner)]: { synthesis: res.synthesis, sources, at: Date.now(), seen: false } })
       .catch(() => {});
   }
   return res;

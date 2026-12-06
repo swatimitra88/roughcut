@@ -3,9 +3,14 @@
    FileSystemDirectoryHandle is a structured-cloneable object that chrome.storage
    cannot serialise. */
 
+import { currentOwner, GUEST, LEGACY_OWNER_KEY } from './owner.js';
+
 const DB_NAME = 'roughcut-vault';
 const STORE = 'handles';
-const HANDLE_KEY = 'dir';
+// The folder belongs to the account that chose it (see owner.js), so a second
+// account on this browser never writes its summaries into the first one's folder.
+const LEGACY_HANDLE_KEY = 'dir';
+const handleKey = (owner) => `dir:${owner}`;
 
 function idb() {
   return new Promise((resolve, reject) => {
@@ -42,16 +47,28 @@ export function isSupported() {
 
 export async function chooseFolder() {
   const handle = await window.showDirectoryPicker({ id: 'roughcut', mode: 'readwrite' });
-  await put(HANDLE_KEY, handle);
+  await put(handleKey(await currentOwner()), handle);
   return handle;
 }
 
+// A folder chosen before folders belonged to accounts goes, once, to the
+// account that took the library it exported (see owner.js). Any other account
+// on this browser chooses its own.
 export async function getFolder() {
-  return get(HANDLE_KEY);
+  const owner = await currentOwner();
+  const own = await get(handleKey(owner));
+  if (own || owner === GUEST) return own;
+  const { [LEGACY_OWNER_KEY]: heir } = await chrome.storage.local.get(LEGACY_OWNER_KEY);
+  if (heir && heir !== owner) return null;
+  const legacy = await get(LEGACY_HANDLE_KEY);
+  if (!legacy) return null;
+  await put(handleKey(owner), legacy);
+  await put(LEGACY_HANDLE_KEY, null);
+  return legacy;
 }
 
 export async function forgetFolder() {
-  await put(HANDLE_KEY, null);
+  await put(handleKey(await currentOwner()), null);
 }
 
 // Chrome drops write permission across restarts, so it has to be re-checked

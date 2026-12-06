@@ -1,4 +1,7 @@
-const LIBRARY_KEY = 'library';
+import { ownedKey } from './owner.js';
+
+// Each account's library is stored under its own key (see owner.js).
+const LIBRARY = 'library';
 const MAX_ENTRIES = 500;
 
 // Every summary cost a credit, so only the oldest loose ones age out: a video
@@ -16,7 +19,8 @@ function prune(library, keepId) {
 }
 
 export async function saveToLibrary(entry) {
-  const { [LIBRARY_KEY]: library = {} } = await chrome.storage.local.get(LIBRARY_KEY);
+  const key = await ownedKey(LIBRARY);
+  const { [key]: library = {} } = await chrome.storage.local.get(key);
 
   library[entry.videoId] = {
     videoId: entry.videoId,
@@ -30,27 +34,30 @@ export async function saveToLibrary(entry) {
   };
 
   prune(library, entry.videoId);
-  await chrome.storage.local.set({ [LIBRARY_KEY]: library });
+  await chrome.storage.local.set({ [key]: library });
 }
 
 export async function listLibrary() {
-  const { [LIBRARY_KEY]: library = {} } = await chrome.storage.local.get(LIBRARY_KEY);
+  const key = await ownedKey(LIBRARY);
+  const { [key]: library = {} } = await chrome.storage.local.get(key);
   return Object.values(library).sort((a, b) => b.savedAt - a.savedAt);
 }
 
 export async function getFromLibrary(videoId) {
-  const { [LIBRARY_KEY]: library = {} } = await chrome.storage.local.get(LIBRARY_KEY);
+  const key = await ownedKey(LIBRARY);
+  const { [key]: library = {} } = await chrome.storage.local.get(key);
   return library[videoId] || null;
 }
 
 export async function deleteFromLibrary(videoId) {
-  const { [LIBRARY_KEY]: library = {} } = await chrome.storage.local.get(LIBRARY_KEY);
+  const key = await ownedKey(LIBRARY);
+  const { [key]: library = {} } = await chrome.storage.local.get(key);
   delete library[videoId];
-  await chrome.storage.local.set({ [LIBRARY_KEY]: library });
+  await chrome.storage.local.set({ [key]: library });
 }
 
 export async function clearLibrary() {
-  await chrome.storage.local.set({ [LIBRARY_KEY]: {} });
+  await chrome.storage.local.set({ [await ownedKey(LIBRARY)]: {} });
 }
 
 export function relativeTime(ts) {
@@ -64,9 +71,13 @@ export function relativeTime(ts) {
 }
 
 // Chapters and clips can be generated without a summary, so this creates the
-// entry when absent rather than assuming one already exists.
-export async function updateLibraryEntry(meta, patch) {
-  const { [LIBRARY_KEY]: library = {}, queue = {} } = await chrome.storage.local.get([LIBRARY_KEY, 'queue']);
+// entry when absent rather than assuming one already exists. `owner` is the
+// account that asked for the result, when that is known: someone may have
+// signed out or switched accounts while it ran, and it is theirs either way.
+export async function updateLibraryEntry(meta, patch, owner) {
+  const key = await ownedKey(LIBRARY, owner);
+  const queueKey = await ownedKey('queue', owner);
+  const { [key]: library = {}, [queueKey]: queue = {} } = await chrome.storage.local.get([key, queueKey]);
   const existing = library[meta.videoId] || {
     videoId: meta.videoId,
     title: meta.title,
@@ -80,5 +91,5 @@ export async function updateLibraryEntry(meta, patch) {
 
   library[meta.videoId] = { ...existing, ...patch, savedAt: Date.now() };
   prune(library, meta.videoId);
-  await chrome.storage.local.set({ [LIBRARY_KEY]: library });
+  await chrome.storage.local.set({ [key]: library });
 }

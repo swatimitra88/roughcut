@@ -26,10 +26,12 @@ with no description, no chapters and no transcript. Roughcut reads every minute
 of a video up to 3 hours long. For a longer video it reads the first 3 hours, and
 the Summarize button says "first 3h" before you pay.
 
-Your library lives in your browser. Every summary you've made is a click away in
-the popup: search it, group videos into collections, save videos to summarize
-later, or combine several summaries into one overview. Export anything as text or
-Markdown, or keep your whole library as files in a folder on your computer.
+Your library lives in your browser, and each Google account has its own: signing
+out hides it from the next person on that computer, and signing back in brings
+it back. Every summary you've made is a click away in the popup: search it,
+group videos into collections, save videos to summarize later, or combine
+several summaries into one overview. Export anything as text or Markdown, or
+keep your whole library as files in a folder on your computer.
 
 Sign in with Google and get 5 free credits a month. A video costs 1 credit for
 every 30 minutes of its length, and the price shows right under the Summarize

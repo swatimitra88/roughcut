@@ -5,6 +5,7 @@ import { PLANS, creditsFor, FREE_CREDITS, MAX_VIDEO_SECONDS } from './lib/api.js
 // chrome.identity, which a content script does not have, so the panel asks the
 // background (SIGN_IN) and only waits.
 import { signInConfigured } from './lib/auth.js';
+import { currentOwner, keyFor } from './lib/owner.js';
 
 const SIDEBAR_ID = 'yt-summarizer-sidebar';
 
@@ -441,6 +442,39 @@ function attachEvents(sidebar) {
   });
 }
 
+// The account whose saved videos this panel is showing. When it changes, the
+// last person's summary leaves the screen and the new one's own copy of this
+// video, if it has one, takes its place.
+let panelOwner = null;
+async function followOwner() {
+  const owner = await currentOwner().catch(() => null);
+  if (!owner || owner === panelOwner) return;
+  const first = panelOwner === null;
+  panelOwner = owner;
+  if (first || !document.getElementById(SIDEBAR_ID)) return;
+  const videoId = getVideoId();
+  // A run in progress settles this itself when its answer lands.
+  if (!videoId || analyzing.has(videoId)) return;
+  showOwnersView();
+}
+
+// Drops whatever the last account had on this panel and shows this account's
+// own state of the video: its saved copy, its "Saved" button, its price.
+function showOwnersView() {
+  lastSummary = null;
+  lastChapters = [];
+  lastClips = [];
+  lastVideoId = null;
+  lastCoverage = null;
+  hideNudge();
+  // A sign-in prompt stays: settleSignIn closes it and resumes what was asked.
+  if (!signInOpen()) showState('idle');
+  resetAnalysisPanels();
+  restoreFromLibrary();
+  refreshSaveState();
+  paintCost();
+}
+
 async function restoreFromLibrary() {
   const videoId = getVideoId();
   if (!videoId) return;
@@ -758,6 +792,9 @@ async function runAnalysis(focus = 'summary') {
   }, 40000);
 
   try {
+    // Who asked. If someone signs out or switches accounts before the answer
+    // lands, it belongs to the one who asked and is not shown to the next.
+    const ownerAtStart = await currentOwner();
     // The server waits half a minute on a run of this video started elsewhere
     // (another tab, the popup's queue) before answering IN_PROGRESS. Long
     // videos take longer than that, so one more wait is taken here, with the
@@ -774,6 +811,15 @@ async function runAnalysis(focus = 'summary') {
       if (res?.error !== 'IN_PROGRESS' || attempt >= 1 || getVideoId() !== meta.videoId) break;
       joining = true;
       setText('yt-sum-loading-label', 'Already started elsewhere — waiting for it');
+    }
+
+    // A refused sign-in drops the session itself, which also reads as a change
+    // of account: that one goes on to ask for the sign-in below.
+    if (!SIGNIN_ERRORS.has(res?.error) && await currentOwner() !== ownerAtStart) {
+      if (getVideoId() !== meta.videoId) return paintCost();
+      // Released first, or the new account's own saved copy is not restored.
+      setBusy(meta.videoId, false);
+      return showOwnersView();
     }
 
     // After a navigation the panel belongs to another video; only its cost
@@ -1809,21 +1855,31 @@ if (!alreadyRunning()) {
     // account says signed in, so its arrival is when a sign-in made in the
     // popup or another tab can close this panel's prompt.
     if (changes.session?.newValue) settleSignIn();
+    // A sign-in, sign-out or switch of account: the panel shows that
+    // account's own copy of this video, if it has one (see owner.js).
+    if (changes.account || changes.session) followOwner();
     // The queue entry goes a beat after the summary arrives, so "Saved" is
     // refreshed on its own change rather than once alongside the summary.
-    if (changes.queue) refreshSaveState();
-    if (!changes.library) return;
-    const videoId = getVideoId();
-    if (!videoId || analyzing.has(videoId)) return;
-    const now = changes.library.newValue?.[videoId], before = changes.library.oldValue?.[videoId];
-    if (!now || now.savedAt === before?.savedAt) return;
-    // Someone who opened the plans on purpose keeps them; the result is there
-    // when they return. A paywall raised by a refusal is replaced — the video
-    // they were refused now exists.
-    const up = document.getElementById('yt-sum-upgrade');
-    if (up && !up.hidden && paywall.kind === 'MORE') return;
-    restoreFromLibrary();
-    refreshSaveState();
+    // Each account's queue and library live under their own keys.
+    if (Object.keys(changes).some(k => k.startsWith('queue:'))) refreshSaveState();
+    const libKey = Object.keys(changes).find(k => k.startsWith('library:'));
+    if (!libKey) return;
+    const change = changes[libKey];
+    currentOwner().then((owner) => {
+      if (libKey !== keyFor('library', owner)) return;
+      const videoId = getVideoId();
+      if (!videoId || analyzing.has(videoId)) return;
+      const now = change.newValue?.[videoId], before = change.oldValue?.[videoId];
+      if (!now || now.savedAt === before?.savedAt) return;
+      // Someone who opened the plans on purpose keeps them; the result is there
+      // when they return. A paywall raised by a refusal is replaced — the video
+      // they were refused now exists.
+      const up = document.getElementById('yt-sum-upgrade');
+      if (up && !up.hidden && paywall.kind === 'MORE') return;
+      restoreFromLibrary();
+      refreshSaveState();
+    }).catch(() => {});
   });
+  followOwner();
   init();
 }

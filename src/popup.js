@@ -11,6 +11,7 @@ import {
 import { PLANS, FREE_CREDITS } from './lib/api.js';
 import { signInConfigured } from './lib/auth.js';
 import * as vault from './lib/vault.js';
+import { currentOwner, ownedKey, GUEST } from './lib/owner.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const TRASH = ['M3 4.5h10', 'M6.4 4.5V3.2h3.2v1.3', 'M4.5 4.5l.55 7.9a1 1 0 0 0 1 .93h3.9a1 1 0 0 0 1-.93l.55-7.9'];
@@ -128,8 +129,8 @@ function setView(name) {
 // mid-call and never cleared it.
 async function listRunning() {
   try {
-    const { running: r = {} } = await chrome.storage.session.get('running');
-    return Object.values(r).filter(x => x && x.videoId && Date.now() - x.startedAt < 180000);
+    const [{ running: r = {} }, owner] = await Promise.all([chrome.storage.session.get('running'), currentOwner()]);
+    return Object.values(r).filter(x => x && x.videoId && x.owner === owner && Date.now() - x.startedAt < 180000);
   } catch { return []; }
 }
 
@@ -187,6 +188,7 @@ function render() {
   // broken rather than filtered.
   $('search-row').hidden = items.length <= 6 && !$('search').value.trim();
   $('library-empty').hidden = items.length !== 0;
+  paintEmpty();
   $('library-none').hidden = !(items.length > 0 && shown.length === 0);
 
   renderCollectionBar();
@@ -475,8 +477,15 @@ async function summarizeSelected() {
   let n = 0, done = 0, tooLong = 0, failed = 0, gone = 0;
   let stoppedBy = null;
   let signedOut = false;
+  let switched = false;
+  // Someone else signing in mid-batch must not spend their credits on this
+  // person's picks. A sign-in renewed in the background comes back as the
+  // same account, so that does not stop it.
+  const startOwner = await currentOwner();
   try {
     for (const e of picked) {
+      const nowOwner = await currentOwner();
+      if (nowOwner !== startOwner && nowOwner !== GUEST) { switched = true; break; }
       btn.textContent = `Summarizing ${++n}/${picked.length}…`;
       // Deleted or deselected while earlier ones ran: summarizing it anyway
       // would count a video the user took back.
@@ -513,7 +522,9 @@ async function summarizeSelected() {
   }
 
   const total = picked.length - gone;
-  if (signedOut) {
+  if (switched) {
+    batchNote = `Account changed · ${done} of ${total} done`;
+  } else if (signedOut) {
     batchNote = `Signed out · ${done} of ${total} done`;
   } else {
     const bits = [stoppedBy ? `${done} of ${total} done` : `${done} done`];
@@ -548,6 +559,7 @@ async function combineSelected() {
   $('synth-error').hidden = true;
   $('synth-loading').hidden = false;
   setView('synthesis');
+  const startOwner = await currentOwner();
   let res = null;
   try {
     res = await chrome.runtime.sendMessage({
@@ -557,6 +569,14 @@ async function combineSelected() {
   } catch { /* shown below as a generic failure */ }
   combineRunning = false;
   renderSelectBar();
+
+  // Someone else is signed in now. The overview is kept for the account
+  // that asked, and shown to them next time they open the popup. A refusal
+  // still goes through below, so a lapsed sign-in is asked for.
+  if (res?.synthesis && await currentOwner() !== startOwner) {
+    if ($('app').dataset.view === 'synthesis') setView('library');
+    return;
+  }
 
   if (res?.synthesis) {
     synthesis = { data: res.synthesis, sources: picked };
@@ -687,21 +707,24 @@ async function resumePendingSignIn() {
 const SYNTH_KEY = 'last_synthesis';
 const SYNTH_FRESH_MS = 86_400_000;
 
+// Each account's last overview is kept under its own key (see owner.js).
 async function markSynthesisSeen() {
-  const { [SYNTH_KEY]: s } = await chrome.storage.local.get(SYNTH_KEY).catch(() => ({}));
-  if (s && s.seen === false) await chrome.storage.local.set({ [SYNTH_KEY]: { ...s, seen: true } });
+  const key = await ownedKey(SYNTH_KEY);
+  const { [key]: s } = await chrome.storage.local.get(key).catch(() => ({}));
+  if (s && s.seen === false) await chrome.storage.local.set({ [key]: { ...s, seen: true } });
 }
 
 // A popup closes the moment it loses focus, taking a running combine's reply
 // with it. The background saves that result, and it is shown here once.
 async function openPendingSynthesis() {
-  const { [SYNTH_KEY]: s } = await chrome.storage.local.get(SYNTH_KEY).catch(() => ({}));
+  const key = await ownedKey(SYNTH_KEY);
+  const { [key]: s } = await chrome.storage.local.get(key).catch(() => ({}));
   if (!s || s.seen !== false || $('app').dataset.view !== 'library') return;
   const at = s.at ?? s.createdAt ?? s.savedAt;
   const data = s.synthesis ?? s.data;
   if (!(Date.now() - at < SYNTH_FRESH_MS) || !data || typeof data !== 'object') return;
   const sources = [s.sources, s.entries].find(Array.isArray) || [];
-  await chrome.storage.local.set({ [SYNTH_KEY]: { ...s, seen: true } });
+  await chrome.storage.local.set({ [key]: { ...s, seen: true } });
   synthesis = { data, sources };
   $('synth-error').hidden = true;
   renderSynthesis();
@@ -1204,6 +1227,7 @@ async function signOutAccount() {
 // can be a moment after the popup reopened.
 function setAccount(a) {
   account = a;
+  paintEmpty();
   paintWelcome();
   if (account?.signedIn) signInMsg = null;
   if (resumeAction && account?.signedIn && (batchNote === SIGNIN_UNFINISHED || batchNote === 'Waiting for Google')) {
@@ -1419,6 +1443,7 @@ async function init() {
 
   if (location.hash === '#plans') setView('plans');
 
+  shownOwner = await currentOwner().catch(() => null);
   loadAccount();
   await reload();
   // A batch or combine that sent this popup's last copy to Google comes back
@@ -1433,6 +1458,42 @@ async function init() {
 
 init();
 
+// Signed out, the library shown is the empty guest one, which says why.
+function paintEmpty() {
+  if (WELCOME) return;
+  const out = !account?.signedIn;
+  $('empty-title').textContent = out ? 'Sign in to see your library' : 'No summaries yet';
+  $('empty-body').textContent = out
+    ? 'Each Google account has its own library. Sign in and yours is here.'
+    : 'Open a YouTube video and press Summarize.';
+}
+
+let shownOwner = null;
+async function followOwner() {
+  const owner = await currentOwner().catch(() => null);
+  if (!owner || owner === shownOwner) return;
+  const first = shownOwner === null;
+  shownOwner = owner;
+  if (first) return;
+  // The selection stays: rows are looked up in this account's own list, and
+  // a sign-in from a selection must find what was picked (signed-out saves
+  // move into the account). A batch or combine running here watches the
+  // account itself, and a refused session flips to guest and back while it
+  // is renewed, so what is on screen is left to them until they finish.
+  if (!batchRunning && !combineRunning) {
+    currentEntry = null;
+    synthesis = null;
+    $('search').value = '';
+    if (['detail', 'synthesis'].includes($('app').dataset.view)) setView('library');
+  }
+  await reload().catch(() => {});
+  if (activeCollection && !collections.some(c => c.id === activeCollection)) {
+    activeCollection = null;
+    render();
+  }
+  await initVault().catch(() => {});
+}
+
 // Runs finishing in a tab or the worker change the library, the queue and the
 // running set while this is open; the list follows without a reopen. Mid-batch
 // the rows refresh too, but the progress label is the batch's own.
@@ -1441,7 +1502,11 @@ chrome.storage.onChanged.addListener((changes, area) => {
   // The session token counts as much as the account record: a sign-in or
   // sign-out writes both, and either may be the one that lands last.
   if (area === 'local' && (changes.account || changes.session || changes.owned_videos)) rereadAccount();
-  const listChanged = (area === 'local' && (changes.library || changes.queue)) || (area === 'session' && changes.running);
+  // A sign-in, sign-out or switch of account shows that account's own
+  // library and folder (see owner.js).
+  if (area === 'local' && (changes.account || changes.session)) followOwner();
+  const saved = (k) => k.startsWith('library:') || k.startsWith('queue:') || k.startsWith('collections:');
+  const listChanged = (area === 'local' && Object.keys(changes).some(saved)) || (area === 'session' && changes.running);
   if (!listChanged) return;
   clearTimeout(reloadTimer);
   reloadTimer = setTimeout(() => { reload().catch(() => {}); }, 150);
