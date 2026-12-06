@@ -704,6 +704,10 @@ ol, ul { list-style: none; }
 #settings-credits-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 #settings-credits-text { font-size: 12.5px; font-weight: 500; color: var(--yts-text); font-variant-numeric: tabular-nums; }
 #settings-credits-row .sel-act { flex: none; padding: 0 14px; }
+#settings-account-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-top: 10px; }
+#settings-account-row[hidden] { display: none; }
+#settings-account-row #settings-who { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+#settings-account-row .plan-link { flex: none; }
 
 /* Home credit nudge. Neutral ground, emerald only on the button: gold marks
    the paid tier, and this is an offer, not a status. It shows only when

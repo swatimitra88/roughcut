@@ -23,6 +23,8 @@ let running = [];
 let collections = [];
 let activeState = 'all';
 let activeCollection = null;
+// How many videos before the filters and collections are shown.
+const ORGANIZE_AT = 10;
 let currentEntry = null;
 let synthesis = null;
 let account = null;
@@ -179,19 +181,25 @@ function render() {
   list.textContent = '';
   for (const e of shown) list.appendChild(buildRow(e, e.summarized));
 
+  // A short list is a history to scroll, not a filing cabinet to manage: the
+  // filters and collections appear once there is enough to sort, or as soon
+  // as someone has made a collection or is filtering.
+  const organize = items.length >= ORGANIZE_AT || collections.length > 0
+    || activeState !== 'all' || Boolean(activeCollection);
+
   $('library-count').textContent = String(items.length);
   $('pending-count').textContent = pending ? String(pending) : '';
   $('library-head').hidden = items.length === 0;
-  $('state-bar').hidden = items.length === 0;
-  // Hidden only when there is nothing to search: hiding it while a query is
-  // still filtering leaves no way to clear the query, and the library looks
-  // broken rather than filtered.
-  $('search-row').hidden = items.length <= 6 && !$('search').value.trim();
+  $('state-bar').hidden = items.length === 0 || !organize;
+  // Just the list and a search box. Hidden only when there is nothing to
+  // search: hiding it while a query is still filtering leaves no way to
+  // clear the query.
+  $('search-row').hidden = items.length === 0 && !$('search').value.trim();
   $('library-empty').hidden = items.length !== 0;
   paintEmpty();
   $('library-none').hidden = !(items.length > 0 && shown.length === 0);
 
-  renderCollectionBar();
+  renderCollectionBar(organize);
   renderSelectBar();
 }
 
@@ -301,10 +309,10 @@ function chip(label, active, onClick, extraClass) {
   return b;
 }
 
-function renderCollectionBar() {
+function renderCollectionBar(organize) {
   const bar = $('collection-bar');
   bar.textContent = '';
-  bar.hidden = entries.length + queued.length === 0;
+  bar.hidden = entries.length + queued.length === 0 || !organize;
   if (bar.hidden) return;
 
   bar.appendChild(chip('All', !activeCollection, () => { activeCollection = null; render(); }));
@@ -1203,6 +1211,9 @@ function paintAccount() {
     ? (account.email ? `Signed in as ${account.email}` : 'Signed in with Google')
     : configured ? 'Your free credits and plan follow your Google account, on any computer' : '';
   out.hidden = !signedIn;
+  // Settings says the same, since the gear is where people look for it.
+  $('settings-account-row').hidden = !signedIn;
+  $('settings-who').textContent = signedIn ? who.textContent : '';
   const signin = $('plan-signin');
   signin.hidden = signedIn || !configured;
   signin.disabled = signingIn;
@@ -1278,10 +1289,10 @@ async function paintStorage() {
   }
 }
 
+// The folder offer lives in settings (the gear): in the list it read as one
+// more thing to manage.
 async function paintNudge() {
-  const show = vault.isSupported() && await vault.shouldNudge(entries.length, Boolean(vaultHandle));
-  // The credit nudge outranks this one; never stack two banners.
-  $('vault-nudge').hidden = !show || !$('credit-nudge').hidden;
+  $('vault-nudge').hidden = true;
 }
 
 function paintVault(status) {
@@ -1418,6 +1429,7 @@ function wire() {
   $('plan-signin').addEventListener('click', signInAccount);
   $('plan-manage').addEventListener('click', (ev) => billing(ev.currentTarget, { type: 'OPEN_PORTAL' }));
   $('account-signout').addEventListener('click', signOutAccount);
+  $('settings-signout').addEventListener('click', signOutAccount);
 }
 
 // The tab Chrome opens once, right after install. Without it nothing tells a
