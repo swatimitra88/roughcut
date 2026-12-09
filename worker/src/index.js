@@ -16,9 +16,19 @@ const CAPACITY_STATUSES = new Set([429, 503, 404]);
 const GEMINI_TIMEOUT_MS = 120000;
 // A part of a long video gets longer: the first request for a 2h26m video
 // spent over two minutes while Google fetched it, and the same request a
-// minute later finished in 73 seconds. Three minutes for the parts, a minute
-// for the merge and half a minute measuring stays under the extension's wait.
+// minute later finished in 73 seconds. A paid read is bounded by
+// READ_DEADLINE_MS instead; this bounds the admin trials, which have none.
 const VIDEO_PART_TIMEOUT_MS = 180000;
+// One deadline for a whole paid read, counted from the moment the request
+// arrives: measuring, the parts side by side and the merge. The extension
+// stops waiting at 280 seconds, and Cloudflare stops a request whose caller
+// has gone, so a run still going then never reaches its refund. Stopping at
+// 240 leaves time to give the credits back and say so.
+const READ_DEADLINE_MS = 240000;
+// The merge gets what is left of the deadline, up to this. With less than
+// MERGE_MIN_MS left the parts are stitched instead, which takes no time.
+const MERGE_TIMEOUT_MS = 60000;
+const MERGE_MIN_MS = 10000;
 // v4: analyses cached under v3 carry prices from a formula that read Gemini's
 // unitemised VIDEO token count as frames and charged 2 for six-minute videos.
 // v5: v4 read only the first 30 minutes of any video and priced it as if
@@ -281,7 +291,8 @@ export default {
     }
   },
 
-  // Retries refunds Dodo did not accept at the time, and clears out rows
+  // Gives back credits held by reads that died before they could answer,
+  // retries refunds Dodo did not accept at the time, and clears out rows
   // that no longer mean anything.
   async scheduled(_event, env, ctx) {
     ctx.waitUntil(maintenance(env).catch(e => console.error('maintenance failed', e && e.message)));
@@ -293,11 +304,11 @@ export default {
 const REFUND_REASON = 'Roughcut: returned unused credits';
 
 // A claim older than this belongs to a request that died mid-way (a Worker
-// timeout), and the video can be claimed again.
-// Longer than the longest run: a three-hour video can spend half a minute
-// measuring, three minutes on its parts and one merging, and the extension
-// waits 280 seconds. A shorter window let a second request for the same video
-// decide the first had died and charge again.
+// timeout), and the video can be claimed again once the credits it recorded
+// are given back (refundDeadClaims). Longer than the longest run: a read
+// stops at READ_DEADLINE_MS, and the extension waits 280 seconds, after which
+// Cloudflare stops the request. A shorter window let a second request for the
+// same video decide the first had died and charge again.
 const CLAIM_TTL_MS = 6 * 60 * 1000;
 
 // A video Google billed us for without producing a usable answer is refused
@@ -378,7 +389,9 @@ async function charge(env, who, n, reqId, meta) {
   // The router already refuses signed-out callers; this is the backstop for a
   // route that skips it.
   if (!who.uid) return { error: 'SIGNIN_REQUIRED' };
-  if (await reserve(env, freeKey(who), FREE_CREDITS, n) !== null) return { source: 'free', n };
+  // The month goes with the charge: a refund belongs to the month the credits
+  // came from, even when it lands after midnight on the 1st.
+  if (await reserve(env, freeKey(who), FREE_CREDITS, n) !== null) return { source: 'free', n, month: monthKey() };
   if (!who.customer) return { error: 'LIMIT_REACHED' };
 
   const r = await dodo.debit(env, who.customer, n, `debit:${reqId}`, meta);
@@ -574,13 +587,17 @@ async function ownership(env, who, videoId) {
 
 // Claims the video for this person before any money moves. Exactly one of
 // several overlapping requests wins the claim and pays; the others wait for
-// its result instead of paying again.
+// its result instead of paying again. A dead claim is taken over only after
+// what it charged has gone back: one whose refund failed still holds its
+// charge, is not taken over, and waits for the cron to refund and clear it.
 async function claim(env, who, videoId) {
   const now = Date.now();
+  await refundDeadClaims(env, now - CLAIM_TTL_MS, { owner: ownerOf(who), videoId })
+    .catch(e => console.error('dead claim refund failed', videoId, e && e.message));
   const row = await env.DB.prepare(
     `INSERT INTO unlocks (owner, video_id, credits, created_at, pending) VALUES (?1, ?2, 0, ?3, 1)
      ON CONFLICT(owner, video_id) DO UPDATE SET created_at = ?3
-     WHERE unlocks.pending = 1 AND unlocks.created_at < ?4
+     WHERE unlocks.pending = 1 AND unlocks.created_at < ?4 AND unlocks.charge_req IS NULL
      RETURNING owner`
   ).bind(ownerOf(who), videoId, now, now - CLAIM_TTL_MS).first();
   return Boolean(row);
@@ -610,6 +627,101 @@ async function dropClaim(env, who, videoId) {
     .bind(ownerOf(who), videoId).run();
 }
 
+// The key a failed read's paid refund goes to Dodo under, whichever path
+// sends it.
+const refundKey = (reqId) => `refund:${reqId}`;
+
+// Writes what this request charged onto its claim. Should the request die
+// before it can answer or refund (the extension gave up, Cloudflare stopped
+// it), refundDeadClaims finds the charge there and gives it back. false when
+// it could not be written: then only this request can refund it.
+async function noteCharge(env, who, videoId, c, reqId) {
+  try {
+    const r = await env.DB.prepare(
+      `UPDATE unlocks SET charge_source = ?3, charge_n = ?4, charge_req = ?5, charge_month = ?6
+       WHERE owner = ?1 AND video_id = ?2 AND pending = 1`
+    ).bind(ownerOf(who), videoId, c.source, c.n, reqId, c.month || null).run();
+    return Boolean(r && r.meta && r.meta.changes);
+  } catch (err) {
+    console.error('charge not noted on claim', videoId, err && err.message);
+    return false;
+  }
+}
+
+// A failed read's credits go back and its claim is let go. Once the charge
+// is on the claim, both go through refundClaim, the same step a dead claim
+// gets, so whichever gets there first refunds and the other finds nothing.
+async function giveBack(env, who, videoId, c, reqId, noted) {
+  if (!noted) {
+    await uncharge(env, who, c, c.n, reqId, 'refund');
+    await release([() => dropClaim(env, who, videoId)]);
+    return;
+  }
+  await release([() => refundClaim(env, {
+    owner: ownerOf(who), video_id: videoId, charge_req: reqId, charge_source: c.source,
+    charge_n: c.n, charge_month: c.month || null, customer_id: who.customer,
+  })]);
+  // Paid now rather than at the next cron run, so the reply already shows
+  // the balance restored.
+  if (c.source === 'paid') await payRefund(env, refundKey(reqId), who.customer, c.n);
+}
+
+// Gives back what a claim was charged and deletes the claim in one batch,
+// both only while the claim still holds that charge, so the refund happens
+// once however many paths reach it. Free credits go back to the month they
+// came from. A paid refund is queued under the key the request itself uses,
+// so Dodo's idempotency stops it landing twice.
+async function refundClaim(env, row) {
+  const held = 'owner = ?1 AND video_id = ?2 AND pending = 1 AND charge_req = ?3';
+  const keys = [row.owner, row.video_id, row.charge_req];
+  const drop = env.DB.prepare(`DELETE FROM unlocks WHERE ${held}`).bind(...keys);
+  let give = null;
+  if (row.charge_source === 'free') {
+    give = env.DB.prepare(
+      `UPDATE usage SET count = MAX(0, count - ?4), updated_at = ?5
+       WHERE key = ?6 AND EXISTS (SELECT 1 FROM unlocks WHERE ${held})`
+    ).bind(...keys, row.charge_n, Date.now(), `free:${row.owner}:${row.charge_month}`);
+  } else if (row.charge_source === 'paid' && row.customer_id) {
+    give = env.DB.prepare(
+      `INSERT OR IGNORE INTO pending_refunds (key, customer_id, amount, created_at)
+       SELECT ?4, ?5, ?6, ?7 WHERE EXISTS (SELECT 1 FROM unlocks WHERE ${held})`
+    ).bind(...keys, refundKey(row.charge_req), row.customer_id, row.charge_n, Date.now());
+  }
+  if (!give) {
+    // A paid charge always has a customer; without one there is nobody to
+    // pay, and keeping the claim would only retry this every run.
+    console.error('claim charge has nobody to refund', row.charge_source, row.video_id);
+    await drop.run();
+    return;
+  }
+  await env.DB.batch([give, drop]);
+}
+
+// Claims whose request died holding a charge: the charge goes back, then the
+// claim goes. With `one`, only that person's claim on that video is looked at.
+async function refundDeadClaims(env, before, one = null) {
+  const { results } = await env.DB.prepare(
+    `SELECT u.owner, u.video_id, u.charge_source, u.charge_n, u.charge_req, u.charge_month, l.customer_id
+       FROM unlocks u LEFT JOIN links l ON l.uid = substr(u.owner, 3)
+      WHERE u.pending = 1 AND u.charge_req IS NOT NULL AND u.created_at < ?1
+      ${one ? 'AND u.owner = ?2 AND u.video_id = ?3' : ''} LIMIT 50`
+  ).bind(before, ...(one ? [one.owner, one.videoId] : [])).all();
+  for (const row of results || []) {
+    await refundClaim(env, row).catch(e => console.error('claim refund failed', row.video_id, e && e.message));
+  }
+}
+
+// One attempt at a queued paid refund, by the request that queued it or by
+// the cron. Its idempotency key makes any number of attempts land once.
+async function payRefund(env, key, customer, amount) {
+  const r = await dodo.credit(env, customer, amount, key, REFUND_REASON);
+  if (r.ok && r.balance !== null) await rememberBalance(env, customer, r.balance).catch(() => {});
+  await env.DB.prepare(r.ok
+    ? 'DELETE FROM pending_refunds WHERE key = ?'
+    : 'UPDATE pending_refunds SET attempts = attempts + 1 WHERE key = ?').bind(key).run()
+    .catch(e => console.error('refund queue update failed', key, e && e.message));
+}
+
 async function recordCredits(env, c) {
   if (!c || !c.n) return;
   const col = c.source === 'paid' ? 'paid_credits' : 'free_credits';
@@ -637,21 +749,38 @@ function watchedSeconds(meter) {
 // countTokens is free, takes under a second, and itemises audio, so its count
 // is the stretch Gemini will watch (capped at MAX_VIDEO_SECONDS). null when
 // it cannot be measured; the caller then falls back to the client's figure.
+// Throws VIDEO_UNAVAILABLE when Google says it cannot open the video at all,
+// so a private or members-only video is refused before anyone is charged.
 async function measureDuration(env, videoId) {
+  let r;
   try {
-    const r = await countVideoTokens(videoId, MAX_VIDEO_SECONDS, env.GEMINI_API_KEY, MEASURE_FPS, MODEL);
-    const audio = (r.byModality || []).find(d => d && d.modality === 'AUDIO');
-    if (audio && audio.tokenCount > 0) return audio.tokenCount / AUDIO_TOKENS_PER_SEC;
-    console.error('duration unmeasured', videoId, JSON.stringify(r.byModality || r.error || null));
+    r = await countVideoTokens(videoId, MAX_VIDEO_SECONDS, env.GEMINI_API_KEY, MEASURE_FPS, MODEL);
   } catch (err) {
     console.error('duration unmeasured', videoId, err && err.message);
+    return null;
   }
+  if (videoUnreadable(r)) throw upstreamError('VIDEO_UNAVAILABLE', false);
+  const audio = (r.byModality || []).find(d => d && d.modality === 'AUDIO');
+  if (audio && audio.tokenCount > 0) return audio.tokenCount / AUDIO_TOKENS_PER_SEC;
+  console.error('duration unmeasured', videoId, JSON.stringify(r.byModality || r.error || null), r.message || '');
   return null;
 }
+
+// Google's own words when it cannot open a video (private, members-only,
+// removed), as opposed to a request it found malformed: both come back as
+// HTTP 400, and only the first may refuse the person. A field path such as
+// video_metadata does not count as naming the video, so a request we built
+// wrong keeps today's path. /admin/count shows the message and this verdict,
+// to check the wording against a real private video after deploy.
+const NAMES_VIDEO_RE = /\b(video|youtube|url|uri)\b/i;
+const CANNOT_READ_RE = /\b(not available|unavailable|private|not accessible|inaccessible|not found|cannot|can't|could not|couldn't|unable|failed to|not supported|unsupported)\b/i;
+const videoUnreadable = (r) => Boolean(r && r.error === 400 && r.message
+  && NAMES_VIDEO_RE.test(r.message) && CANNOT_READ_RE.test(r.message) && !/\bmime\b/i.test(r.message));
 
 // ── Analysis ─────────────────────────────────────────────────────────────────
 
 async function handleAnalyze(body, env, ctx, origin, who) {
+  const deadline = Date.now() + READ_DEADLINE_MS;
   const { videoId } = body;
 
   // The client never supplies the URL we fetch. It supplies an ID we validate,
@@ -662,6 +791,10 @@ async function handleAnalyze(body, env, ctx, origin, who) {
   }
   const hint = Number(body.durationSec);
   const hintSec = Number.isFinite(hint) && hint > 0 ? Math.min(hint, 86400) : null;
+  // The credits the panel showed at the press, when it sent them. More than
+  // that is never charged unseen: the price goes back to be pressed for.
+  const shown = Number(body.priced);
+  const pricedAt = Number.isInteger(shown) && shown > 0 ? shown : null;
 
   // Replay data is public and identical for every viewer of a video, so
   // whichever request arrives first supplies it and the result is shared.
@@ -705,6 +838,7 @@ async function handleAnalyze(body, env, ctx, origin, who) {
   // fails. Skipped when the cache already holds a measured price.
   const measuredSec = cached && cached.credits ? null : await measureDuration(env, videoId);
   let c = null;
+  let noted = false;
   if (owned !== 'owned') {
     if (!await claim(env, who, videoId)) {
       const joined = await joinPending(env, who, videoId, cacheKey, origin);
@@ -717,6 +851,13 @@ async function handleAnalyze(body, env, ctx, origin, who) {
       if (!await claim(env, who, videoId)) return json({ error: 'IN_PROGRESS', charged: 0 }, 503, origin, env, { 'Retry-After': '20' });
     }
     const needed = cached && cached.credits ? cached.credits : creditsFor(measuredSec ?? hintSec);
+    // The panel showed less than this video costs (its player still
+    // reported an ad's length, say). Refused before any money moves, with
+    // the real price for the panel to show and wait on a press for.
+    if (pricedAt !== null && needed > pricedAt) {
+      await release([() => dropClaim(env, who, videoId)]);
+      return json({ error: 'PRICE_CHANGED', needed, charged: 0 }, 409, origin, env);
+    }
     try {
       c = await charge(env, who, needed, reqId, { video: videoId });
     } catch (err) {
@@ -728,22 +869,20 @@ async function handleAnalyze(body, env, ctx, origin, who) {
       return json({ error: c.error, needed, charged: 0, account: await accountSummary(env, who, { full: true }) },
         chargeStatus(c.error), origin, env);
     }
+    noted = await noteCharge(env, who, videoId, c, reqId);
   }
 
   // From here every exit either delivers the answer or gives the credit back.
   let outcome;
   try {
     outcome = await produce(env, ctx, {
-      videoId, cacheKey, inflightKey, failKey, spans, hintSec, cached, measuredSec,
+      videoId, cacheKey, inflightKey, failKey, spans, hintSec, cached, measuredSec, deadline,
       // A customer's call draws on the paid budget even when it spends a
       // free credit, so free-tier traffic can never lock a paying customer out.
       pool: who.customer ? 'paid' : (c ? c.source : 'free'),
     });
   } catch (err) {
-    if (c) {
-      await uncharge(env, who, c, c.n, reqId, 'refund');
-      await release([() => dropClaim(env, who, videoId)]);
-    }
+    if (c) await giveBack(env, who, videoId, c, reqId, noted);
     console.error('analyze failed', videoId, err && err.message);
     return errorResponse(err, origin, env, { charged: 0, account: await chargedAccount(env, who, null) });
   }
@@ -807,23 +946,27 @@ async function produce(env, ctx, o) {
     // Each part is a call against the daily cap. Reserved up front so a long
     // video either gets every part or none, never a summary of half of it.
     let reserved = 0;
+    let cap = true;
     for (; reserved < parts.length; reserved++) {
-      const cap = await reserveDaily(env, day, o.pool);
+      cap = await reserveDaily(env, day, o.pool);
       if (cap === 'unset') console.error('daily cap missing or unusable — refusing to spend');
       if (cap !== true) break;
     }
     if (reserved < parts.length) {
       await release(Array.from({ length: reserved }, () => () => refundDaily(env, day, o.pool)));
-      throw upstreamError('CAPACITY', false);
+      throw dailyRefusal(cap, o.pool);
     }
 
     const url = `https://www.youtube.com/watch?v=${o.videoId}`;
     const meters = parts.map(() => ({ in: 0, out: 0 }));
+    // Stops every part still running when the read's time is up. They are
+    // then refunded like any other failure, as TIMEOUT.
+    const stop = AbortSignal.timeout(Math.max(1, o.deadline - Date.now()));
     const settled = await Promise.allSettled(parts.map((win, i) => {
       const spans = o.spans.filter(([a, b]) => b > win[0] && a < win[1]);
       const extra = partLine(win, i, parts.length) + hotspotLine(spans);
       return callGemini(url, env.GEMINI_API_KEY, extra, spans, meters[i], VIDEO_FPS, null,
-        parts.length === 1 ? o.measuredSec : null, win);
+        parts.length === 1 ? o.measuredSec : null, win, stop);
     }));
     const meter = sumMeters(meters);
     const failed = settled.filter(r => r.status === 'rejected').map(r => r.reason);
@@ -837,7 +980,7 @@ async function produce(env, ctx, o) {
       if (err.billed) ctx.waitUntil(env.CACHE.put(o.failKey, clientCode(err.message), { expirationTtl: FAIL_TTL }).catch(() => {}));
       throw err;
     }
-    const result = await mergeParts(settled.map(r => r.value), parts, env, meter);
+    const result = await mergeParts(settled.map(r => r.value), parts, env, meter, o.deadline);
     ctx.waitUntil(recordTokens(env, day, meter).catch(e => console.error('token record failed', e && e.message)));
 
     // A price is only stored when it came from our measurement or Gemini's
@@ -976,7 +1119,7 @@ async function handleSynthesize(body, env, origin, who) {
   try {
     const pool = who.customer ? 'paid' : c.source;
     const cap = await reserveDaily(env, day, pool);
-    if (cap !== true) throw upstreamError('CAPACITY', false);
+    if (cap !== true) throw dailyRefusal(cap, pool);
     let out;
     try {
       out = await callGeminiText(SYNTH_PROMPT(entries.length) + '\n\nSOURCES:\n' + sources, env.GEMINI_API_KEY, meter);
@@ -1063,12 +1206,18 @@ async function handleCheckout(body, env, origin, who) {
   // account can follow only one, so the other one's credits would be lost to
   // it. Until the open one is paid or a quarter of an hour has passed, a
   // different plan waits.
+  // The reply names the open plan, which a click reopens, and when the hold
+  // ends: the newest open checkout's, as it is the last to lift.
   if (!who.customer) {
     const open = await env.DB.prepare(
-      `SELECT plan FROM checkouts WHERE uid = ?1 AND plan != ?2 AND failed_at IS NULL AND url IS NOT NULL
+      `SELECT plan, created_at FROM checkouts WHERE uid = ?1 AND plan != ?2 AND failed_at IS NULL AND url IS NOT NULL
        AND created_at > ?3 ORDER BY created_at DESC LIMIT 1`
     ).bind(who.uid, plan, now - FIRST_CHECKOUT_HOLD_MS).first();
-    if (open) return json({ error: 'CHECKOUT_OPEN', plan: open.plan }, 409, origin, env);
+    if (open) {
+      const until = open.created_at + FIRST_CHECKOUT_HOLD_MS;
+      return json({ error: 'CHECKOUT_OPEN', plan: open.plan, retryAt: new Date(until).toISOString() }, 409, origin, env,
+        { 'Retry-After': String(Math.max(1, Math.ceil((until - now) / 1000))) });
+    }
   }
 
   const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM checkouts WHERE install = ?1 AND created_at > ?2')
@@ -1078,7 +1227,7 @@ async function handleCheckout(body, env, origin, who) {
   }
 
   const nonce = crypto.randomUUID().replace(/-/g, '');
-  const session = await dodo.createCheckout(env, { productId, nonce, customerId: who.customer });
+  const session = await dodo.createCheckout(env, { productId, nonce, customerId: who.customer, email: who.email, plan });
   if (!session) return json({ error: 'BILLING_UNAVAILABLE' }, 503, origin, env);
   await env.DB.prepare(
     'INSERT INTO checkouts (nonce, install, uid, plan, created_at, session_id, url) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)'
@@ -1254,21 +1403,25 @@ async function markCheckoutFailed(env, metadata) {
 }
 
 async function maintenance(env) {
+  const now = Date.now();
+  // First, so the paid refunds it queues are paid in the loop below.
+  await refundDeadClaims(env, now - CLAIM_TTL_MS)
+    .catch(e => console.error('dead claim refunds failed', e && e.message));
   const { results } = await env.DB.prepare(
     'SELECT key, customer_id, amount FROM pending_refunds ORDER BY created_at LIMIT 50'
   ).all();
-  for (const r of results || []) {
-    const res = await dodo.credit(env, r.customer_id, r.amount, r.key, REFUND_REASON);
-    if (res.ok) await env.DB.prepare('DELETE FROM pending_refunds WHERE key = ?').bind(r.key).run();
-    else await env.DB.prepare('UPDATE pending_refunds SET attempts = attempts + 1 WHERE key = ?').bind(r.key).run();
-  }
-  const now = Date.now();
+  for (const r of results || []) await payRefund(env, r.key, r.customer_id, r.amount);
   // One small row per checkout, and the successful ones are deleted as they
   // link, so holding the rest for a month costs nothing and outlasts any
   // plausible webhook retry window. At two days a late delivery found no row
   // and the buyer got nothing.
   await env.DB.prepare('DELETE FROM checkouts WHERE created_at < ?').bind(now - 30 * 86400000).run();
-  await env.DB.prepare('DELETE FROM unlocks WHERE pending = 1 AND created_at < ?').bind(now - 86400000).run();
+  // Only claims that never charged anything, or charged before charges were
+  // recorded: one that holds a charge goes through refundDeadClaims instead,
+  // and is retried every run until its refund lands.
+  await env.DB.prepare('DELETE FROM unlocks WHERE pending = 1 AND charge_req IS NULL AND created_at < ?')
+    .bind(now - 86400000).run()
+    .catch(e => console.error('claim prune failed', e && e.message));
   await env.DB.prepare('DELETE FROM analyses WHERE created_at < ?').bind(now - 86400000).run();
   // A tombstone only needs to outlive the 60-day session tokens minted before
   // the deletion. Past that nothing can recreate the account, and the privacy
@@ -1322,7 +1475,7 @@ const MERGE_SCHEMA = {
 // from the parts' own summaries by one more, text-only, call. The parts are
 // already paid for, so a failed rewrite falls back to stitching them rather
 // than refunding a video that was read in full.
-async function mergeParts(results, parts, env, meter) {
+async function mergeParts(results, parts, env, meter, deadline = Infinity) {
   if (results.length === 1) return results[0];
   const withWin = results.map((r, i) => ({ ...r, win: parts[i] }));
   const totalSec = parts[parts.length - 1][1];
@@ -1335,9 +1488,12 @@ async function mergeParts(results, parts, env, meter) {
   let summary;
   try {
     const m = { in: 0, out: 0 };
-    // Short leash: the parts took up to two minutes already, and the
-    // extension stops waiting a little under five.
-    const merged = await callGeminiText(MERGE_PROMPT(withWin, totalSec), env.GEMINI_API_KEY, m, MERGE_SCHEMA, 60000);
+    // Short leash: whatever the parts left of the read's deadline. The parts
+    // are read and paid for, so running out of time here stitches them
+    // rather than throwing the video away.
+    const leash = Math.min(MERGE_TIMEOUT_MS, deadline - Date.now());
+    if (leash < MERGE_MIN_MS) throw new Error('no time left to merge');
+    const merged = await callGeminiText(MERGE_PROMPT(withWin, totalSec), env.GEMINI_API_KEY, m, MERGE_SCHEMA, leash);
     Object.assign(meter, sumMeters([meter, m]));
     if (!Array.isArray(merged.takeaways) || typeof merged.fullSummary !== 'string'
       || !merged.fullSummary.trim() || !merged.takeaways.some(t => String(t).trim())) throw new Error('merge shape');
@@ -1396,7 +1552,9 @@ async function callGeminiText(prompt, apiKey, meter = null, schema = SYNTH_SCHEM
   try { return JSON.parse(raw); } catch { throw upstreamError('BAD_JSON', true); }
 }
 
-async function callGemini(videoUrl, apiKey, extra, spans = [], meter = null, fps = VIDEO_FPS, model = null, knownSec = null, win = [0, SEGMENT_SECONDS]) {
+// `stop` is the read's deadline. Given one, it replaces the per-call timeout,
+// and a call it ends is reported as TIMEOUT.
+async function callGemini(videoUrl, apiKey, extra, spans = [], meter = null, fps = VIDEO_FPS, model = null, knownSec = null, win = [0, SEGMENT_SECONDS], stop = null) {
   // An explicit model is for measurement and must not silently switch.
   const chain = model ? [model] : MODEL_CHAIN;
   const body = JSON.stringify({
@@ -1423,13 +1581,14 @@ async function callGemini(videoUrl, apiKey, extra, spans = [], meter = null, fps
     used = m;
     try {
       res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`,
-        { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(VIDEO_PART_TIMEOUT_MS) });
+        { method: 'POST', headers: { 'content-type': 'application/json' }, body,
+          signal: stop || AbortSignal.timeout(VIDEO_PART_TIMEOUT_MS) });
     } catch (err) {
       // A hung upstream must come back as a failure the caller can refund,
       // not as a request that never answers. Google may or may not have
       // billed it; refunding the person is the right default either way.
       console.error('gemini unreachable', m, err && err.name);
-      throw upstreamError('UPSTREAM_TIMEOUT', false);
+      throw upstreamError(stop && stop.aborted ? 'TIMEOUT' : 'UPSTREAM_TIMEOUT', false);
     }
     if (!CAPACITY_STATUSES.has(res.status)) break;
     console.error('gemini capacity', m, res.status, 'trying next model');
@@ -1445,6 +1604,9 @@ async function callGemini(videoUrl, apiKey, extra, spans = [], meter = null, fps
 
   // Past this point Google has charged us regardless of what comes back.
   const data = await res.json().catch(() => null);
+  // Cut off mid-answer by the deadline. Not marked billed: that would refuse
+  // the video for hours as if the model had failed on it.
+  if (!data && stop && stop.aborted) throw upstreamError('TIMEOUT', false);
   readUsage(data, meter);
   const candidate = data && data.candidates && data.candidates[0];
   const finish = candidate && candidate.finishReason;
@@ -1523,10 +1685,23 @@ function upstreamError(message, billed) {
   return err;
 }
 
+// The day's budget is spent: nothing frees up until midnight UTC, so this is
+// told apart from CAPACITY, which reads as a moment's congestion, and the
+// reply says when it lifts. A missing cap is a deploy fault with no reset
+// time and stays CAPACITY. The pool says whose budget ran out: customers
+// draw on a separate, larger one.
+function dailyRefusal(cap, pool) {
+  if (cap === 'unset') return upstreamError('CAPACITY', false);
+  const err = upstreamError('DAILY_LIMIT', false);
+  err.pool = pool;
+  return err;
+}
+
 // Codes safe to name to the caller. Everything else collapses to UPSTREAM_FAILED
 // so no detail about the provider or the key can leak through an error body.
 const CLIENT_SAFE_ERRORS = new Set([
   'TRUNCATED_RESPONSE', 'BAD_SHAPE', 'BAD_JSON', 'EMPTY_RESPONSE', 'MODEL_DECLINED', 'IN_PROGRESS', 'CAPACITY',
+  'DAILY_LIMIT', 'TIMEOUT', 'VIDEO_UNAVAILABLE',
 ]);
 
 // Gemini answering with no text and a reason (SAFETY, RECITATION, …) means
@@ -1541,8 +1716,15 @@ function clientCode(message) {
 // "no credit was used" when one was.
 function errorResponse(err, origin, env, extra = {}) {
   const code = clientCode(err && err.message);
+  if (code === 'DAILY_LIMIT') {
+    // resetsAt is an instant, so the extension can show it in local time.
+    const resetsAt = nextDayStart();
+    return json({ error: code, pool: err.pool || 'free', resetsAt, ...extra }, 429, origin, env,
+      { 'Retry-After': String(Math.max(1, Math.ceil((Date.parse(resetsAt) - Date.now()) / 1000))) });
+  }
   const busy = code === 'IN_PROGRESS' || code === 'CAPACITY';
-  return json({ error: code, ...extra }, busy ? 503 : 502, origin, env, code === 'IN_PROGRESS' ? { 'Retry-After': '20' } : undefined);
+  const status = busy ? 503 : code === 'TIMEOUT' ? 504 : code === 'VIDEO_UNAVAILABLE' ? 422 : 502;
+  return json({ error: code, ...extra }, status, origin, env, code === 'IN_PROGRESS' ? { 'Retry-After': '20' } : undefined);
 }
 
 // Thinking tokens are billed at the output rate, so they are counted as output.
@@ -1631,7 +1813,10 @@ async function handleAdmin(request, env, url) {
         Number(url.searchParams.get('fps')) || null, pickModel(url.searchParams.get('model')) || MODEL);
       const audio = (counted.byModality || []).find(d => d && d.modality === 'AUDIO');
       const sec = audio ? audio.tokenCount / AUDIO_TOKENS_PER_SEC : null;
-      return jsonRes({ videoId: v, endSec: end, ...counted, durationSec: sec && Math.round(sec), credits: sec && creditsFor(sec) });
+      // unreadable is the verdict a paid read would act on: true refuses the
+      // video as VIDEO_UNAVAILABLE before any charge.
+      return jsonRes({ videoId: v, endSec: end, ...counted, unreadable: videoUnreadable(counted),
+        durationSec: sec && Math.round(sec), credits: sec && creditsFor(sec) });
     }
   }
   return new Response('Not found', { status: 404 });
@@ -1753,7 +1938,12 @@ async function countVideoTokens(videoId, endSec, apiKey, fps, model) {
       } }) }
   );
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) return { error: res.status };
+  // The message is what tells a video Google cannot open from a request it
+  // refused for another reason. It only reaches logs and /admin/count.
+  if (!res.ok) {
+    const message = body && body.error && typeof body.error.message === 'string' ? body.error.message.slice(0, 300) : null;
+    return { error: res.status, message };
+  }
   return { totalTokens: body.totalTokens, byModality: body.promptTokensDetails || null };
 }
 
@@ -1771,6 +1961,12 @@ function nextMonthStart() {
 
 function dayKey() {
   return new Date().toISOString().slice(0, 10);
+}
+
+// When dayKey() next changes, and with it the daily caps.
+function nextDayStart() {
+  const d = new Date();
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1)).toISOString();
 }
 
 // Free and paid calls draw on separate daily budgets, so free-tier abuse can

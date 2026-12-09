@@ -1,13 +1,15 @@
 // Whose saved videos are on screen. Each Google account keeps its own library,
-// saved-for-later list, collections, last combined overview and export folder
+// saved-for-later list, collections, combined overviews and export folder
 // on this browser, so the next person on a shared computer never sees what the
 // last one summarized. Signing out shows a separate "guest" set, which starts
 // empty; signing back in brings the account's own set straight back.
 
 export const GUEST = 'guest';
 
-// Everything an account owns, stored under `<base>:<owner>`.
-const OWNED_BASES = ['library', 'queue', 'collections', 'last_synthesis'];
+// Everything an account owns, stored under `<base>:<owner>`. 'last_synthesis'
+// is the single overview kept before overviews.js kept a list; it is still
+// moved here, and the list takes it in when next read.
+const OWNED_BASES = ['library', 'queue', 'collections', 'last_synthesis', 'overviews'];
 
 export const keyFor = (base, owner) => `${base}:${owner}`;
 

@@ -2,7 +2,7 @@
   "name": "roughcut-api",
   "version": "1.0.0",
   "private": true,
-  "description": "Backend for the Roughcut extension — holds the Gemini key, enforces the free tier, and caches summaries across users.",
+  "description": "Backend for the Roughcut extension \u2014 holds the Gemini key, enforces the free tier, and caches summaries across users.",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
@@ -13,6 +13,7 @@
     "kv:create": "wrangler kv namespace create CACHE",
     "db:create": "wrangler d1 create roughcut",
     "db:migrate": "wrangler d1 execute roughcut --remote --file=migrations/0007_deleted_accounts.sql && wrangler d1 execute roughcut --remote --file=migrations/0008_signin_free.sql",
+    "db:migrate-claims": "wrangler d1 execute roughcut --remote --file=migrations/0009_claim_charges.sql",
     "db:backup": "mkdir -p backups && wrangler d1 export roughcut --remote --output=backups/roughcut-$(date +%Y%m%d-%H%M).sql",
     "secrets": "wrangler secret put GEMINI_API_KEY && wrangler secret put IP_SALT"
   },

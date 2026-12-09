@@ -8,10 +8,13 @@ import {
   listQueue, isQueued, removeFromQueue,
   listCollections, createCollection, assignToCollection, deleteCollection,
 } from './lib/collections.js';
-import { PLANS, FREE_CREDITS } from './lib/api.js';
+import { PLANS, FREE_CREDITS, creditsFor, MAX_VIDEO_SECONDS } from './lib/api.js';
 import { signInConfigured } from './lib/auth.js';
 import * as vault from './lib/vault.js';
-import { currentOwner, ownedKey, GUEST } from './lib/owner.js';
+import { currentOwner, keyFor } from './lib/owner.js';
+// The panel's own text forms, so a copy or download from here reads the same.
+import { fmtTime, coverageText, formatSummaryText, formatChaptersText, formatClipsText } from './lib/format.js';
+import { listOverviews, overviewKey, markOverviewSeen, deleteOverview } from './lib/overviews.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const TRASH = ['M3 4.5h10', 'M6.4 4.5V3.2h3.2v1.3', 'M4.5 4.5l.55 7.9a1 1 0 0 0 1 .93h3.9a1 1 0 0 0 1-.93l.55-7.9'];
@@ -26,17 +29,39 @@ let activeCollection = null;
 // How many videos before the filters and collections are shown.
 const ORGANIZE_AT = 10;
 let currentEntry = null;
+// The open tab of a saved summary; Copy takes what it shows.
+let detailTab = 'summary';
+// This account's saved overviews, newest first (see overviews.js), and the
+// one on screen: { key, data, sources, at }.
+let overviews = [];
 let synthesis = null;
+// Whether this page is a tab (the welcome page, or the library opened from
+// the panel) rather than the toolbar popup, which closes when Google's
+// window takes focus.
+let inTab = false;
 let account = null;
 let confirmTimer = null;
-let batchRunning = false;
+// A message from this popup about the selection (a sign-in, a refusal); it
+// takes the batch's own line while it is there.
 let batchNote = '';
+// The batch note a cancelled or failed sign-in left, which earns the hint for
+// work accounts; any other note replaces it, and the hint goes with it.
+let hintFor = null;
 let combineRunning = false;
+// This account's batch, as the background runs it (see background.js), and
+// whether it was still going at the last look.
+let batch = null;
+let batchWasActive = false;
+// Leftovers of a batch unticked here. They are let go of in the background
+// too; this only keeps them from coming back ticked before that lands.
+const forgotten = new Set();
+// Whether the filters and collections are on screen, and with them "Move to…".
+let organizing = false;
 // A Google window this popup asked for is open (only seen when the popup runs
 // as a tab; as a toolbar popup it closes the moment that window takes focus).
 let signingIn = false;
 // What the last sign-in from an account button came to, shown where that
-// button was: { text, error }. Cleared by the next attempt or a sign-in.
+// button was: { text, error, hint }. Cleared by the next attempt or a sign-in.
 let signInMsg = null;
 // Set while a selection put back after a sign-in says the sign-in has not
 // landed yet, so the note can change when it does.
@@ -94,12 +119,6 @@ function safeThumb(e) {
   } catch { return fallback; }
 }
 
-const fmtTime = (sec) => {
-  const v = Math.max(0, Math.round(sec));
-  const h = Math.floor(v / 3600), m = Math.floor((v % 3600) / 60), r = v % 60;
-  return h ? `${h}:${String(m).padStart(2,'0')}:${String(r).padStart(2,'0')}` : `${m}:${String(r).padStart(2,'0')}`;
-};
-
 const takeawaysOf = (e) => Array.isArray(e?.summary?.takeaways) ? e.summary.takeaways : [];
 
 // ── Views ────────────────────────────────────────────────────────────────────
@@ -122,7 +141,7 @@ function setView(name) {
   $('view-plans').classList.toggle('is-open', name === 'plans');
   syncFooterGet();
   $('view-name').textContent =
-    { settings: 'Settings', plans: 'Plans', detail: 'Summary', synthesis: 'Synthesis' }[name] || '';
+    { settings: 'Settings', plans: 'Plans', detail: 'Summary', synthesis: 'Overview' }[name] || '';
 }
 
 // ── Library + queue ──────────────────────────────────────────────────────────
@@ -137,9 +156,12 @@ async function listRunning() {
 }
 
 async function reload() {
-  [entries, queued, collections, running] = await Promise.all([listLibrary(), listQueue(), listCollections(), listRunning()]);
+  [entries, queued, collections, running, batch, overviews] = await Promise.all([
+    listLibrary(), listQueue(), listCollections(), listRunning(), loadBatch(), listOverviews().catch(() => []),
+  ]);
+  tickLeftovers();
   render();
-  await paintStorage();
+  noticeBatchEnd();
   // The folder offer depends on how many entries exist, which this just changed
   // — but not before the folder handle is known, or it flashes for folder users.
   if (vaultLoaded) await paintNudge();
@@ -168,6 +190,25 @@ function allItems() {
   ].sort((a, b) => b.when - a.when);
 }
 
+// Overviews sit above the videos. They belong to no collection and are not
+// saved videos, so those filters leave them out; search looks at their
+// sources' titles.
+function shownOverviews(q) {
+  if (activeCollection || activeState === 'pending') return [];
+  return overviews.filter(o => !q || o.sources.some(s => `${s.title || ''} ${s.channel || ''}`.toLowerCase().includes(q)));
+}
+
+// "46 summaries · 14 saved": the saved-for-later count is there to find
+// without opening a filter, and the two never add up into one bare number.
+function countLabel(items) {
+  const done = items.filter(e => e.summarized).length;
+  const saved = items.filter(e => !e.summarized && !e.transient).length;
+  const bits = [];
+  if (done) bits.push(`${done} ${done === 1 ? 'summary' : 'summaries'}`);
+  if (saved) bits.push(`${saved} saved`);
+  return bits.join(' · ');
+}
+
 function render() {
   const q = $('search').value.trim().toLowerCase();
   const items = allItems();
@@ -176,9 +217,12 @@ function render() {
   const shown = items.filter(e =>
     matches(e, q) &&
     (activeState === 'all' || (activeState === 'pending' ? !e.summarized : e.summarized)));
+  const tops = shownOverviews(q);
+  const any = items.length + overviews.length > 0;
 
   const list = $('library-list');
   list.textContent = '';
+  for (const o of tops) list.appendChild(buildOverviewRow(o));
   for (const e of shown) list.appendChild(buildRow(e, e.summarized));
 
   // A short list is a history to scroll, not a filing cabinet to manage: the
@@ -186,18 +230,19 @@ function render() {
   // as someone has made a collection or is filtering.
   const organize = items.length >= ORGANIZE_AT || collections.length > 0
     || activeState !== 'all' || Boolean(activeCollection);
+  organizing = organize;
 
-  $('library-count').textContent = String(items.length);
+  $('library-count').textContent = countLabel(items);
   $('pending-count').textContent = pending ? String(pending) : '';
-  $('library-head').hidden = items.length === 0;
+  $('library-head').hidden = !any;
   $('state-bar').hidden = items.length === 0 || !organize;
   // Just the list and a search box. Hidden only when there is nothing to
   // search: hiding it while a query is still filtering leaves no way to
   // clear the query.
-  $('search-row').hidden = items.length === 0 && !$('search').value.trim();
-  $('library-empty').hidden = items.length !== 0;
+  $('search-row').hidden = !any && !$('search').value.trim();
+  $('library-empty').hidden = any;
   paintEmpty();
-  $('library-none').hidden = !(items.length > 0 && shown.length === 0);
+  $('library-none').hidden = !(any && shown.length === 0 && tops.length === 0);
 
   renderCollectionBar(organize);
   renderSelectBar();
@@ -215,14 +260,15 @@ function buildRow(entry, summarized) {
   const li = el('li', 'row' + (summarized ? '' : ' is-queued'));
   if (selected.has(entry.videoId)) li.classList.add('is-selected');
   if (entry.running) li.classList.add('is-running');
+  const status = summarized ? null : savedStatus(entry);
+  if (status?.cls) li.classList.add(status.cls);
 
   const box = el('button', 'row-check');
   box.type = 'button';
   box.setAttribute('aria-label', 'Select');
   box.addEventListener('click', (ev) => {
     ev.stopPropagation();
-    if (selected.has(entry.videoId)) selected.delete(entry.videoId);
-    else selected.add(entry.videoId);
+    toggleTick(entry.videoId);
     batchNote = '';
     resumeAction = null;
     li.classList.toggle('is-selected', selected.has(entry.videoId));
@@ -241,7 +287,14 @@ function buildRow(entry, summarized) {
   del.setAttribute('aria-label', summarized ? 'Delete summary' : 'Remove from saved');
   del.appendChild(icon(TRASH, 13));
   del.appendChild(el('span', 'del-label', summarized ? 'Delete?' : 'Remove?'));
-  del.addEventListener('click', (ev) => { ev.stopPropagation(); confirmDelete(li, entry, summarized); });
+  del.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    confirmDelete(li, async () => {
+      letGo([entry.videoId]);
+      selected.delete(entry.videoId);
+      await (summarized ? deleteFromLibrary(entry.videoId) : removeFromQueue(entry.videoId));
+    });
+  });
 
   const main = el('div', 'row-main');
   main.appendChild(el('p', 'row-title', entry.title || 'Untitled video'));
@@ -256,11 +309,13 @@ function buildRow(entry, summarized) {
   if (entry.summary) bits.push('Summary');
   if (entry.chapters?.length) bits.push(plural(entry.chapters.length, 'chapter'));
   if (entry.clips?.length) bits.push(plural(entry.clips.length, 'clip'));
-  main.appendChild(el('p', 'row-pts', bits.length ? bits.join(' · ') : (entry.running ? 'Summarizing…' : 'Not summarized')));
+  const fallback = status ? status.text : entry.running ? 'Summarizing…' : 'Not summarized';
+  main.appendChild(el('p', 'row-pts', bits.length ? bits.join(' · ') : fallback));
 
   // A run in flight is neither selectable nor removable: there is nothing
-  // saved to act on yet. The box stays as a spacer so the columns line up.
-  if (entry.transient) { box.disabled = true; box.style.visibility = 'hidden'; }
+  // saved to act on yet. A video a batch is about to summarize is already
+  // spoken for. The box stays as a spacer so the columns line up.
+  if (entry.transient || (!summarized && inBatch(entry.videoId))) { box.disabled = true; box.style.visibility = 'hidden'; }
   li.append(box, thumb, main);
   if (!entry.transient) li.appendChild(del);
 
@@ -270,8 +325,13 @@ function buildRow(entry, summarized) {
     if (url) chrome.tabs.create({ url });
   };
   li.addEventListener('click', (ev) => { if (!ev.target.closest('.row-del, .row-check')) open(); });
-  // Keyboard users could reach the checkbox and the delete button but never
-  // the summary itself, which is the one thing the row is for.
+  openable(li, open);
+  return li;
+}
+
+// Keyboard users could reach the checkbox and the delete button but never
+// the summary itself, which is the one thing the row is for.
+function openable(li, open) {
   li.tabIndex = 0;
   li.setAttribute('role', 'button');
   li.addEventListener('keydown', (ev) => {
@@ -280,6 +340,48 @@ function buildRow(entry, summarized) {
     ev.preventDefault();
     open();
   });
+}
+
+// "Overview · 3 videos", opening the overview screen. Not ticked or combined
+// again for now, so the box is only a spacer; deleting takes two presses,
+// as for a summary.
+function buildOverviewRow(o) {
+  const li = el('li', 'row is-overview');
+  const box = el('span', 'row-check');
+  box.style.visibility = 'hidden';
+  box.setAttribute('aria-hidden', 'true');
+
+  const thumb = el('div', 'row-thumb');
+  const first = o.sources[0];
+  const src = first ? safeThumb(first) : '';
+  if (src) {
+    const img = el('img');
+    img.alt = ''; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer';
+    img.src = src;
+    thumb.appendChild(img);
+  }
+  thumb.appendChild(el('span', 'row-count', String(o.sources.length)));
+
+  const main = el('div', 'row-main');
+  main.appendChild(el('p', 'row-title', `Overview · ${o.sources.length} videos`));
+  const meta = el('p', 'row-meta');
+  meta.appendChild(el('span', 'mono', relativeTime(o.at)));
+  main.appendChild(meta);
+  main.appendChild(el('p', 'row-pts', o.sources.map(s => s.title || 'Untitled video').join(' · ')));
+
+  const del = el('button', 'row-del');
+  del.type = 'button';
+  del.setAttribute('aria-label', 'Delete overview');
+  del.appendChild(icon(TRASH, 13));
+  del.appendChild(el('span', 'del-label', 'Delete?'));
+  del.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    confirmDelete(li, () => deleteOverview(o.key));
+  });
+
+  li.append(box, thumb, main, del);
+  li.addEventListener('click', (ev) => { if (!ev.target.closest('.row-del')) openOverview(o); });
+  openable(li, () => openOverview(o));
   return li;
 }
 
@@ -288,7 +390,7 @@ function clearConfirm() {
   for (const n of document.querySelectorAll('.row.is-confirming')) n.classList.remove('is-confirming');
 }
 
-async function confirmDelete(li, entry, summarized) {
+async function confirmDelete(li, remove) {
   if (!li.classList.contains('is-confirming')) {
     clearConfirm();
     li.classList.add('is-confirming');
@@ -296,8 +398,7 @@ async function confirmDelete(li, entry, summarized) {
     return;
   }
   clearConfirm();
-  selected.delete(entry.videoId);
-  await (summarized ? deleteFromLibrary(entry.videoId) : removeFromQueue(entry.videoId));
+  await remove();
   await reload();
 }
 
@@ -416,147 +517,281 @@ function selectedEntries() {
 
 function renderSelectBar() {
   const bar = $('select-bar');
-  bar.hidden = selected.size === 0;
+  const picked = selectedEntries();
+  const running = batchActive();
+  // Also shown with nothing ticked while a batch runs: its progress is here.
+  bar.hidden = picked.length === 0 && !running;
   if (bar.hidden) { $('collect-picker').hidden = true; return; }
 
-  const picked = selectedEntries();
-  const pending = picked.filter(e => !e.summarized).length;
-  // Paid for by this account on another computer: summarizing them here
-  // takes no credits, and the note says how many.
-  const owned = new Set(Array.isArray(account?.owned) ? account.owned : []);
-  const yours = picked.filter(e => !e.summarized && owned.has(e.videoId)).length;
-  const done = picked.length - pending;
-
+  $('select-head').hidden = picked.length === 0;
   $('select-count').textContent = `${picked.length} selected`;
 
   // Summarizing and combining both need a Google session. Signed out, each
   // button says it starts with Google, since pressing it opens that window;
-  // in a build that cannot sign in neither can start at all.
+  // in a build that cannot sign in neither is shown at all.
   const signedIn = Boolean(account?.signedIn);
   const blocked = !signedIn && !signInConfigured();
+  const saved = picked.filter(e => !e.summarized);
+  const summaries = picked.filter(e => e.summarized);
+  // Only buttons that work right now: none while Google's window is open,
+  // Summarize whenever saved videos are ticked, otherwise Combine.
+  const canStart = !blocked && !signingIn;
 
   const sum = $('act-summarize');
-  // Mid-batch the label is the progress counter, which summarizeSelected owns.
-  if (batchRunning) {
-    sum.disabled = true;
-  } else {
-    sum.disabled = pending === 0 || blocked || signingIn;
-    sum.textContent = !pending ? 'All summarized'
-      : signedIn || blocked ? `Summarize ${pending}`
-      : 'Sign in to summarize';
-  }
+  sum.hidden = !canStart || saved.length === 0;
+  sum.textContent = signedIn ? `Summarize ${saved.length}` : 'Sign in to summarize';
 
+  // The same videos combined before open their saved overview, free.
+  const made = summaries.length >= 2 ? savedOverview(summaries) : null;
   const comb = $('act-combine');
-  comb.disabled = done < 2 || done > MAX_COMBINE || combineRunning || blocked || signingIn;
-  // The result is kept by the service worker, so saying so is honest as well
-  // as reassuring: a half-minute of a disabled button with no label change
-  // reads as a hang.
-  comb.textContent = combineRunning ? 'Combining…'
-    : done < 2 ? 'Combine'
-    : signedIn || blocked ? `Combine ${done}`
-    : 'Sign in to combine';
+  comb.hidden = (!canStart && !made) || combineRunning || saved.length > 0
+    || summaries.length < 2 || summaries.length > MAX_COMBINE;
+  comb.textContent = made ? 'Open overview' : signedIn ? `Combine ${summaries.length}` : 'Sign in to combine';
 
-  // The price note wins while there is something to summarize: that is the
-  // button about to spend credits. The combine hint can wait one click.
-  $('select-note').textContent =
-    batchNote ? batchNote
-    : blocked && (pending || done >= 2) ? NO_SIGNIN_TEXT
-    : done > MAX_COMBINE ? `Max ${MAX_COMBINE} to combine`
-    : pending ? (signedIn ? `1 credit per 30 min of video${yours ? ` · ${yours} already yours` : ''}` : `${FREE_CREDITS} free credits a month with Google · 1 per 30 min of video`)
-    : done === 1 ? 'Combine needs 2 summaries' : '';
+  const move = $('act-collect');
+  move.hidden = !organizing || picked.length === 0;
+  if (move.hidden) $('collect-picker').hidden = true;
+  $('select-actions').hidden = sum.hidden && comb.hidden && move.hidden;
+
+  $('select-status').textContent = batchNote || batchLine() || (combineRunning ? 'Combining…' : '');
+
+  // The price whenever Summarize is the button: it is about to spend credits.
+  // Right after a sign-in that did not finish, the hint for blocked work
+  // accounts takes its place.
+  let info = '';
+  let short = false;
+  if (batchNote && batchNote === hintFor) info = SIGNIN_HINT;
+  else if (made && saved.length === 0) info = 'Combined before · no credits needed';
+  else if (blocked && (saved.length || summaries.length >= 2)) info = NO_SIGNIN_TEXT;
+  else if (saved.length) {
+    ({ text: info, short } = priceLine(saved));
+    // Combine hides while saved videos are ticked, and one may be a batch
+    // leftover ticked again out of sight, so the line says why it is gone.
+    if (!combineRunning && summaries.length >= 2 && summaries.length <= MAX_COMBINE) info += ' · untick saved videos to combine';
+  } else if (summaries.length > MAX_COMBINE) info = `Combine takes up to ${MAX_COMBINE} summaries`;
+  else if (summaries.length >= 2) info = `One overview of ${summaries.length} videos · 1 credit`;
+  else if (summaries.length === 1) info = 'Tick another summary to combine them into one overview';
+  $('select-note').textContent = info;
+  $('select-note').classList.toggle('is-warn', short);
 }
 
-// A video is paid wholly from the free or wholly from the paid balance, never
-// both, so refusing a long one says nothing about a shorter one next.
-function canAffordOne(a) {
-  return (a?.free ?? 0) >= 1 || Boolean(a?.linked && typeof a.paid === 'number' && a.paid >= 1);
+const creditWord = (n) => `${n} credit${n === 1 ? '' : 's'}`;
+
+const savedOverview = (picked) => overviews.find(o => o.key === overviewKey(picked.map(e => e.videoId))) || null;
+
+// The server pays for one video wholly from the free credits or wholly from
+// the paid ones, never a mix (charge() on the server). A video that costs
+// more than either balance alone but not more than both together is the one
+// case where adding them up says the opposite of what will happen.
+function oneBalanceShort(cost) {
+  const a = account;
+  if (!(cost > 0) || !a?.signedIn || !a.linked || typeof a.free !== 'number' || typeof a.paid !== 'number') return false;
+  return a.free >= 1 && a.paid >= 1 && cost > a.free && cost > a.paid && cost <= a.free + a.paid;
 }
 
+// "needs 3 credits from one balance", for one video or several.
+function fromOneBalance(costs) {
+  if (costs.length === 1) return `needs ${creditWord(costs[0])} from one balance`;
+  return costs.every(c => c === costs[0])
+    ? `need ${creditWord(costs[0])} each from one balance`
+    : 'need more than one balance holds';
+}
+
+// The whole balance, or null while it is not known (signed out, or a paid
+// balance not looked up yet): no comparison is better than a wrong one.
+function knownBalance() {
+  const a = account;
+  if (!a?.signedIn || typeof a.free !== 'number') return null;
+  if (a.linked && typeof a.paid !== 'number') return null;
+  return a.free + (a.linked ? a.paid : 0);
+}
+
+// What summarizing these will cost, said before anything is spent: from the
+// length saved with each video, by the same rule the server charges. A video
+// saved before lengths were kept counts as 1 credit, and the total says
+// "about". One this account already paid for reopens free.
+function priceLine(items) {
+  const owned = new Set(Array.isArray(account?.owned) ? account.owned : []);
+  let credits = 0, paidFor = 0, long = 0, about = false;
+  const split = [];
+  for (const e of items) {
+    if (owned.has(e.videoId)) { paidFor++; continue; }
+    const sec = Number(e.durationSec);
+    if (!(sec > 0)) about = true;
+    else if (sec > MAX_VIDEO_SECONDS) long++;
+    credits += creditsFor(sec);
+    if (oneBalanceShort(creditsFor(sec))) split.push(creditsFor(sec));
+  }
+  const balance = knownBalance();
+  const bits = [`${items.length} video${items.length === 1 ? '' : 's'}`];
+  if (credits) bits.push(`${about ? 'about ' : ''}${creditWord(credits)}`);
+  // Said as two balances when one video cannot be paid from their sum.
+  if (credits && balance !== null) bits.push(split.length ? `you have ${account.free} free + ${account.paid} paid` : `you have ${balance}`);
+  if (split.length) bits.push(`${split.length} ${fromOneBalance(split)}`);
+  if (paidFor) bits.push(`${paidFor} already paid for, free`);
+  if (long) bits.push(`${long} over 3h, first 3h only`);
+  if (!account?.signedIn) bits.push(`${FREE_CREDITS} free credits a month with Google`);
+  return { text: bits.join(' · '), short: (balance !== null && credits > balance) || split.length > 0 };
+}
+
+// ── Batch ────────────────────────────────────────────────────────────────────
+// Summarizing saved videos runs in the background, which keeps going after
+// this menu closes and keeps each account's batch in session storage.
+const ACTIVE = new Set(['waiting', 'running']);
+const LEFTOVER = new Set(['needs', 'failed', 'stopped']);
+// Why a video could not be summarized, in a few words on its row: the
+// panel's reasons, shortened. A failure the server remembers for hours is
+// not offered as worth retrying.
+const REMEMBERED_ERRORS = new Set(['TRUNCATED_RESPONSE', 'BAD_SHAPE', 'BAD_JSON', 'EMPTY_RESPONSE', 'MODEL_DECLINED']);
+function failReason(it) {
+  const code = it.error;
+  if (code === 'VIDEO_UNAVAILABLE') return 'private or members-only';
+  if (code === 'DAILY_LIMIT') return `Roughcut reached today's limit, back ${limitLifts(it.resetsAt)}`;
+  if (code === 'NETWORK' || /^SERVICE_5\d\d$/.test(code || '')) {
+    return navigator.onLine === false ? 'no connection, try again' : "Roughcut isn't answering, try again soon";
+  }
+  if (code === 'TIMEOUT') return 'took too long, try again';
+  if (code === 'CAPACITY') return 'busy right now, try again shortly';
+  if (REMEMBERED_ERRORS.has(code)) return it.charged === 0 ? 'no credits used' : 'try again later';
+  return 'try again';
+}
+
+async function loadBatch() {
+  try {
+    const key = keyFor('batch', await currentOwner());
+    const { [key]: rec = null } = await chrome.storage.session.get(key);
+    return rec && Array.isArray(rec.items) ? rec : null;
+  } catch { return null; }
+}
+
+const batchItem = (videoId) => batch?.items.find(it => it.videoId === videoId) || null;
+const inBatch = (videoId) => ACTIVE.has(batchItem(videoId)?.status);
+const batchActive = () => Boolean(batch?.items.some(it => ACTIVE.has(it.status)));
+
+// The line on a saved video's row: where it is in a batch, or its length.
+function savedStatus(entry) {
+  const it = batchItem(entry.videoId);
+  const len = entry.durationSec > 0 ? ` · ${fmtTime(entry.durationSec)}` : '';
+  switch (it?.status) {
+    case 'waiting': return { text: `Waiting${len}` };
+    case 'running': return { text: 'Summarizing…', cls: 'is-running' };
+    case 'needs': return {
+      text: !it.needed ? 'Needs more credits'
+        : oneBalanceShort(it.needed) ? `Needs ${creditWord(it.needed)} from one balance` : `Needs ${creditWord(it.needed)}`,
+      cls: 'is-needs',
+    };
+    case 'failed': return { text: `Couldn't summarize · ${failReason(it)}`, cls: 'is-failed' };
+    case 'stopped': return { text: `Stopped${len}` };
+    default: return { text: entry.running ? 'Summarizing…' : `Saved for later${len}` };
+  }
+}
+
+// Progress while it runs; once it ends, what it could not do. A video
+// summarized in a tab meanwhile counts as done.
+function batchLine() {
+  if (!batch) return '';
+  const summarized = new Set(entries.map(e => e.videoId));
+  const states = batch.items.map(it => (summarized.has(it.videoId) ? 'done' : it.status));
+  const count = (s) => states.filter(x => x === s).length;
+  const total = states.length;
+  const active = count('waiting') + count('running');
+  if (active) return `Summarizing ${total - active + 1} of ${total} · you can close this menu`;
+  const needs = count('needs'), failed = count('failed'), stopped = count('stopped');
+  if (!needs && !failed && !stopped) return '';
+  const head = `${count('done')} of ${total} done`;
+  if (batch.stop === 'switched') return `Account changed · ${head}`;
+  if (batch.stop === 'signin') return `Signed out · ${head}`;
+  const bits = [head];
+  // Skipped although the two balances add up to enough: said as it is, so it
+  // never reads as a billing mistake (see oneBalanceShort).
+  const split = batch.items.filter((it, i) => states[i] === 'needs' && oneBalanceShort(it.needed)).map(it => it.needed);
+  if (split.length) bits.push(`${split.length} skipped: ${fromOneBalance(split)}`);
+  const short = needs - split.length;
+  if (short) bits.push(`${short} need${short === 1 ? 's' : ''} more credits`);
+  if (failed) bits.push(`${failed} couldn't be summarized`);
+  if (stopped) bits.push(`${stopped} stopped`);
+  return bits.join(' · ');
+}
+
+// What a batch could not finish stays ticked, here and in every later popup,
+// so pressing Summarize again (after a top-up, say) picks up exactly those.
+// What it is still working on is not the selection's any more.
+function tickLeftovers() {
+  if (!batch) return;
+  const summarized = new Set(entries.map(e => e.videoId));
+  const saved = new Set(queued.map(e => e.videoId));
+  for (const it of batch.items) {
+    if (ACTIVE.has(it.status)) selected.delete(it.videoId);
+    else if (LEFTOVER.has(it.status) && saved.has(it.videoId)
+      && !summarized.has(it.videoId) && !forgotten.has(it.videoId)) selected.add(it.videoId);
+  }
+}
+
+function toggleTick(videoId) {
+  if (selected.has(videoId)) {
+    selected.delete(videoId);
+    letGo([videoId]);
+  } else {
+    selected.add(videoId);
+    forgotten.delete(videoId);
+  }
+}
+
+// Leftovers unticked here are let go of: they neither come back ticked nor
+// count in the batch's "done" line.
+function letGo(ids) {
+  const leftovers = ids.filter(id => LEFTOVER.has(batchItem(id)?.status));
+  if (!leftovers.length) return;
+  for (const id of leftovers) forgotten.add(id);
+  chrome.runtime.sendMessage({ type: 'BATCH_FORGET', ids: leftovers }).catch(() => {});
+}
+
+// Running out is the one ending worth interrupting for, and only for someone
+// who watched it happen here: every video left needs credits first.
+function noticeBatchEnd() {
+  const active = batchActive();
+  const ended = batchWasActive && !active;
+  batchWasActive = active;
+  if (!ended || !batch?.outOfCredits || $('app').dataset.view !== 'library') return;
+  setView('plans');
+  $('plan-error').textContent = `${ERRORS[batch.outOfCredits] || ERRORS.NO_CREDITS} ${batchLine()}`;
+}
+
+// Handed to the background in one go, so it carries on after this menu
+// closes; the rows follow its progress from the record it keeps.
 async function summarizeSelected() {
-  if (batchRunning || signingIn) return;
-  const picked = selectedEntries().filter(e => !e.summarized);
+  if (signingIn) return;
+  const picked = selectedEntries().filter(e => !e.summarized && !e.transient);
   if (!picked.length) return;
   if (!account?.signedIn) return signInFirst('summarize', picked);
-  batchRunning = true;
   batchNote = '';
   resumeAction = null;
-  const btn = $('act-summarize');
-  btn.disabled = true;
-  let n = 0, done = 0, tooLong = 0, failed = 0, gone = 0;
-  let stoppedBy = null;
-  let signedOut = false;
-  let switched = false;
-  // Someone else signing in mid-batch must not spend their credits on this
-  // person's picks. A sign-in renewed in the background comes back as the
-  // same account, so that does not stop it.
-  const startOwner = await currentOwner();
+  let res = null;
   try {
-    for (const e of picked) {
-      const nowOwner = await currentOwner();
-      if (nowOwner !== startOwner && nowOwner !== GUEST) { switched = true; break; }
-      btn.textContent = `Summarizing ${++n}/${picked.length}…`;
-      // Deleted or deselected while earlier ones ran: summarizing it anyway
-      // would count a video the user took back.
-      if (!selected.has(e.videoId) || !await isQueued(e.videoId)) { gone++; continue; }
-      try {
-        // The service worker writes the library itself, so a summary that was
-        // paid for survives this popup being closed mid-request.
-        const res = await chrome.runtime.sendMessage({ type: 'SUMMARIZE_WITH_URL', videoId: e.videoId, entry: e });
-        if (res?.summary) {
-          done++;
-        } else if (SIGNIN_STOP.has(res?.error)) {
-          // The session ended mid-batch and could not be renewed quietly. Every
-          // remaining video would be refused the same way, and none of them
-          // failed: they wait, still selected, for the sign-in.
-          signedOut = true;
-          break;
-        } else if (PAYWALL.has(res?.error)) {
-          // A refused video that costs 1 means nothing cheaper is left to try;
-          // one that costs more may just be longer than what is left.
-          if (res.needed > 1 && canAffordOne(res.account)) {
-            tooLong++;
-            continue;
-          }
-          stoppedBy = res.error;
-          break;
-        } else {
-          failed++;
-        }
-      } catch { failed++; /* one failure should not abort the batch */ }
-    }
-  } finally {
-    batchRunning = false;
-    renderSelectBar();
-  }
-
-  const total = picked.length - gone;
-  if (switched) {
-    batchNote = `Account changed · ${done} of ${total} done`;
-  } else if (signedOut) {
-    batchNote = `Signed out · ${done} of ${total} done`;
+    res = await chrome.runtime.sendMessage({
+      type: 'SUMMARIZE_BATCH',
+      entries: picked.map(e => ({
+        videoId: e.videoId, title: e.title, channel: e.channel, thumbnail: e.thumbnail, url: e.url,
+        collectionId: e.collectionId || null, durationSec: e.durationSec || null,
+      })),
+    });
+  } catch { /* said below */ }
+  if (res?.ok) {
+    for (const e of picked) { selected.delete(e.videoId); forgotten.delete(e.videoId); }
   } else {
-    const bits = [stoppedBy ? `${done} of ${total} done` : `${done} done`];
-    // Each of these costs more credits than were left, so length is the reason.
-    if (tooLong) bits.push(`${tooLong} skipped (not enough credits)`);
-    if (failed) bits.push(`${failed} failed`);
-    batchNote = total ? bits.join(' · ') : '';
+    batchNote = errorText(res);
   }
-
   await reload();
-  await loadAccount();
-  // Running out mid-batch is the one failure worth interrupting for: every
-  // remaining video would fail the same way. A lapsed sign-in stays here,
-  // where the button now offers it; Plans would only offer to buy.
-  if (stoppedBy) {
-    setView('plans');
-    $('plan-error').textContent = `${ERRORS[stoppedBy]} ${batchNote}`;
-  }
 }
 
 async function combineSelected() {
-  if (combineRunning || signingIn) return;
+  if (combineRunning) return;
   const picked = selectedEntries().filter(e => e.summarized);
   if (picked.length < 2 || picked.length > MAX_COMBINE) return;
+  // Combined before: the saved overview opens, and nothing is charged.
+  const made = savedOverview(picked);
+  if (made) return openOverview(made);
+  if (signingIn) return;
   if (!account?.signedIn) return signInFirst('combine', picked);
   batchNote = '';
   resumeAction = null;
@@ -587,11 +822,16 @@ async function combineSelected() {
   }
 
   if (res?.synthesis) {
-    synthesis = { data: res.synthesis, sources: picked };
+    // The background saved it among this account's overviews; the saved copy
+    // is shown, so the screen and the library row are the same thing.
+    await reload();
+    const key = overviewKey(picked.map(e => e.videoId));
+    const kept = overviews.find(o => o.key === key);
+    synthesis = kept || { key, data: res.synthesis, sources: picked, at: Date.now() };
     renderSynthesis();
-    // The background keeps the result for a popup that closed mid-run. Left
-    // unseen only if the user already backed out of this view.
-    if ($('app').dataset.view === 'synthesis') markSynthesisSeen().catch(() => {});
+    // Left unseen only if the user already backed out of this view, so it
+    // opens by itself next time.
+    if ($('app').dataset.view === 'synthesis') markOverviewSeen(key).catch(() => {});
   } else if (SIGNIN_STOP.has(res?.error)) {
     // Back to the selection, whose button now offers the sign-in; an error
     // screen would leave them one step further from it.
@@ -631,7 +871,7 @@ async function signInAccount() {
   if (signingIn || !signInConfigured()) return;
   signInMsg = { text: 'Waiting for Google', error: false };
   const { ok, code } = await runSignIn();
-  signInMsg = ok ? null : { text: errorText(code), error: code !== 'SIGNIN_CANCELLED' };
+  signInMsg = ok ? null : { text: errorText(code), error: code !== 'SIGNIN_CANCELLED', hint: HINT_CODES.has(code) };
   setAccount(account);
 }
 
@@ -659,6 +899,7 @@ async function signInFirst(action, picked) {
   const { ok, code } = await runSignIn();
   await chrome.storage.session.remove(PENDING_KEY).catch(() => {});
   batchNote = ok ? '' : errorText(code);
+  hintFor = !ok && HINT_CODES.has(code) ? batchNote : null;
   setAccount(account);
   if (!ok) return;
   return action === 'combine' ? combineSelected() : summarizeSelected();
@@ -706,37 +947,31 @@ async function resumePendingSignIn() {
   } else {
     const waiting = await chrome.runtime.sendMessage({ type: 'SIGN_IN_PENDING' }).catch(() => false);
     batchNote = waiting ? 'Waiting for Google' : SIGNIN_UNFINISHED;
+    // Google's block page for a managed account ends here too.
+    hintFor = waiting ? null : SIGNIN_UNFINISHED;
     resumeAction = action;
   }
   render();
   paintPlan();
 }
 
-const SYNTH_KEY = 'last_synthesis';
-const SYNTH_FRESH_MS = 86_400_000;
+const PENDING_OVERVIEW_MS = 86_400_000;
 
-// Each account's last overview is kept under its own key (see owner.js).
-async function markSynthesisSeen() {
-  const key = await ownedKey(SYNTH_KEY);
-  const { [key]: s } = await chrome.storage.local.get(key).catch(() => ({}));
-  if (s && s.seen === false) await chrome.storage.local.set({ [key]: { ...s, seen: true } });
-}
-
-// A popup closes the moment it loses focus, taking a running combine's reply
-// with it. The background saves that result, and it is shown here once.
-async function openPendingSynthesis() {
-  const key = await ownedKey(SYNTH_KEY);
-  const { [key]: s } = await chrome.storage.local.get(key).catch(() => ({}));
-  if (!s || s.seen !== false || $('app').dataset.view !== 'library') return;
-  const at = s.at ?? s.createdAt ?? s.savedAt;
-  const data = s.synthesis ?? s.data;
-  if (!(Date.now() - at < SYNTH_FRESH_MS) || !data || typeof data !== 'object') return;
-  const sources = [s.sources, s.entries].find(Array.isArray) || [];
-  await chrome.storage.local.set({ [key]: { ...s, seen: true } });
-  synthesis = { data, sources };
+function openOverview(o) {
+  synthesis = o;
   $('synth-error').hidden = true;
   renderSynthesis();
   setView('synthesis');
+  if (o.seen === false) markOverviewSeen(o.key).catch(() => {});
+}
+
+// A popup closes the moment it loses focus, taking a running combine's reply
+// with it. The background saves that overview, and the next open shows it
+// once by itself; after that it is a row at the top of the library.
+async function openPendingOverview() {
+  if ($('app').dataset.view !== 'library') return;
+  const o = overviews.find(x => x.seen === false && Date.now() - x.at < PENDING_OVERVIEW_MS);
+  if (o) openOverview(o);
 }
 
 function renderCollectPicker() {
@@ -748,7 +983,9 @@ function renderCollectPicker() {
     await reload();
   };
   for (const c of collections) wrap.appendChild(chip(c.name, false, () => assign(c.id)));
-  wrap.appendChild(chip('None', false, () => assign(null)));
+  // Taking videos out of their collection is a move too, offered only when a
+  // ticked one is in one.
+  if (selectedEntries().some(e => e.collectionId)) wrap.appendChild(chip('No collection', false, () => assign(null)));
   wrap.appendChild(chip('+ New', false, (ev) => inlineNew(ev.currentTarget, () => {
     renderCollectPicker();
     $('collect-picker').hidden = false;
@@ -764,6 +1001,11 @@ function openDetail(entry) {
   $('detail-title').textContent = entry.title || 'Untitled video';
   $('detail-channel').textContent = entry.channel || 'Unknown channel';
   $('detail-time').textContent = relativeTime(entry.savedAt);
+  // Past three hours only the start was read; said on every tab, since the
+  // chapters stop where the reading did.
+  const cover = coverageOf(entry);
+  $('detail-coverage').textContent = cover;
+  $('detail-coverage').hidden = !cover;
 
   const list = $('detail-takeaways');
   list.textContent = '';
@@ -792,8 +1034,11 @@ function openDetail(entry) {
 }
 
 function selectDetailTab(name) {
+  detailTab = name;
   for (const b of document.querySelectorAll('.d-tab')) b.classList.toggle('is-active', b.dataset.dtab === name);
   for (const p of document.querySelectorAll('.d-panel')) p.hidden = p.dataset.dpanel !== name;
+  // Copy takes what the open tab shows, so an empty tab has nothing to copy.
+  $('detail-copy').disabled = !(currentEntry && PARTS[name]?.(currentEntry));
 }
 
 function openAt(entry, sec) {
@@ -847,29 +1092,71 @@ function renderDetailClips(entry) {
 
 const slug = (s) => (s || '').toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60);
 
-function formatText(e) {
-  return `${e.title}\n${safeWatchUrl(e)}\n\nKEY TAKEAWAYS\n${takeawaysOf(e).map(t => `• ${t}`).join('\n')}\n\nSUMMARY\n${e.summary?.fullSummary || ''}`;
+// "First 3h of 4h 17m" for a video read only in part, else ''. Entries saved
+// before the length was kept say "of this video".
+const coverageOf = (e) => coverageText(Number(e.coveredSec) || 0, Number(e.durationSec) || 0);
+
+// Each part of a saved result as plain text, in the panel's own formatting,
+// or '' when the entry has none.
+const PARTS = {
+  summary: (e) => (e.summary ? formatSummaryText(e.summary) : ''),
+  chapters: (e) => (Array.isArray(e.chapters) && e.chapters.length ? formatChaptersText(e.chapters) : ''),
+  clips: (e) => (Array.isArray(e.clips) && e.clips.length ? formatClipsText(e.clips) : ''),
+};
+const COPIED = { summary: 'Summary copied', chapters: 'Chapters copied', clips: 'Clips copied' };
+
+// What a copy or a file opens with, as in the panel: how much of the video it
+// covers, then which video.
+function entryHead(e) {
+  const cover = coverageOf(e);
+  return `${cover ? `${cover}\n` : ''}${e.title || 'Untitled video'}\n${safeWatchUrl(e) || ''}\n\n`;
 }
 
-function formatMarkdown(e) {
-  return `# ${e.title}\n\n${e.channel ? `**${e.channel}**  \n` : ''}[Watch on YouTube](${safeWatchUrl(e)})\n\n## Key takeaways\n\n${takeawaysOf(e).map(t => `- ${t}`).join('\n')}\n\n## Summary\n\n${e.summary?.fullSummary || ''}\n`;
+function copyDetail(btn) {
+  const body = currentEntry && PARTS[detailTab]?.(currentEntry);
+  if (!body) return;
+  // The flash names what was taken, since that follows the open tab.
+  navigator.clipboard.writeText(entryHead(currentEntry) + body)
+    .then(() => flash(btn, COPIED[detailTab]))
+    .catch(() => flash(btn, "Couldn't copy"));
 }
 
-function download(name, body, mime) {
-  const blob = new Blob([body], { type: mime });
+// One plain-text file with everything the video has, as the panel saves it.
+// Markdown stays available through the folder setting.
+function downloadDetail(btn) {
+  const e = currentEntry;
+  const parts = e ? Object.values(PARTS).map(part => part(e)).filter(Boolean) : [];
+  if (!parts.length) return;
+  download(`${slug(e.title) || e.videoId}.txt`, `${entryHead(e)}${parts.join('\n\n')}\n`);
+  flash(btn, 'Saved to Downloads', 2400);
+}
+
+function download(name, body) {
+  const blob = new Blob([body], { type: 'text/plain' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = name; a.click();
   URL.revokeObjectURL(url);
 }
 
-function flash(btn, label) {
+// Keyed by button so a second press inside the window restores the real
+// label instead of capturing the flashed one and keeping it for good.
+const flashing = new WeakMap();
+function flash(btn, label, ms = 1600) {
+  const prev = flashing.get(btn);
+  if (prev) { clearTimeout(prev.timer); btn.textContent = prev.original; }
   const original = btn.textContent;
   btn.textContent = label;
-  setTimeout(() => { btn.textContent = original; }, 1500);
+  btn.classList.add('is-flash');
+  const timer = setTimeout(() => {
+    btn.textContent = original;
+    btn.classList.remove('is-flash');
+    flashing.delete(btn);
+  }, ms);
+  flashing.set(btn, { timer, original });
 }
 
-// ── Synthesis ────────────────────────────────────────────────────────────────
+// ── Overview (several summaries combined) ────────────────────────────────────
 function sourceChips(indexes, sources) {
   const wrap = el('span', 'src-chips');
   for (const i of indexes || []) {
@@ -885,6 +1172,8 @@ function sourceChips(indexes, sources) {
 function renderSynthesis() {
   const { data, sources } = synthesis;
   $('synth-loading').hidden = true;
+  $('synth-title').textContent = `Overview of ${sources.length} videos`;
+  $('synth-time').textContent = synthesis.at ? relativeTime(synthesis.at) : '';
   $('synth-overview').textContent = data.overview || '';
 
   const themes = $('synth-themes');
@@ -917,19 +1206,56 @@ function renderSynthesis() {
   for (const g of data.gaps || []) gaps.appendChild(el('li', 'gap', g));
   $('synth-gaps-block').hidden = !(data.gaps || []).length;
 
+  // The numbers beside each theme point here, and each title opens its video.
+  const list = $('synth-sources');
+  list.textContent = '';
+  sources.forEach((s, i) => {
+    const li = el('li');
+    li.appendChild(el('span', 'num mono', String(i + 1)));
+    const url = safeWatchUrl(s);
+    const name = el(url ? 'a' : 'span', 'src-link', s.title || 'Untitled video');
+    if (url) { name.href = url; name.target = '_blank'; name.rel = 'noopener'; }
+    li.appendChild(name);
+    list.appendChild(li);
+  });
+
   $('synth-body').hidden = false;
+  $('synth-scroll').scrollTop = 0;
 }
 
-function synthesisText() {
+function overviewText() {
   if (!synthesis) return '';
   const { data, sources } = synthesis;
-  const L = ['OVERVIEW', data.overview, ''];
-  if (data.themes?.length) { L.push('THEMES'); data.themes.forEach((t, i) => L.push(`${i + 1}. ${t.title} — ${t.detail}`)); L.push(''); }
-  if (data.conflicts?.length) { L.push('DISAGREEMENTS'); data.conflicts.forEach(c => L.push(`• ${c.topic}: ${c.detail}`)); L.push(''); }
+  // Which sources a theme came from, by their number under SOURCES.
+  const from = (idx) => {
+    const n = (Array.isArray(idx) ? idx : []).filter(i => sources[i]).map(i => i + 1);
+    return n.length ? ` (video${n.length === 1 ? '' : 's'} ${n.join(', ')})` : '';
+  };
+  const L = [`Overview of ${sources.length} videos`, '', 'SUMMARY', data.overview || '', ''];
+  if (data.themes?.length) { L.push('THEMES'); data.themes.forEach((t, i) => L.push(`${i + 1}. ${t.title}: ${t.detail}${from(t.sources)}`)); L.push(''); }
+  if (data.conflicts?.length) { L.push('DISAGREEMENTS'); data.conflicts.forEach(c => L.push(`• ${c.topic}: ${c.detail}${from(c.sources)}`)); L.push(''); }
   if (data.gaps?.length) { L.push('GAPS'); data.gaps.forEach(g => L.push(`• ${g}`)); L.push(''); }
   L.push('SOURCES');
-  sources.forEach((s, i) => L.push(`[${i + 1}] ${s.title}`));
+  sources.forEach((s, i) => L.push(`${i + 1}. ${s.title || 'Untitled video'}`, `   ${safeWatchUrl(s) || ''}`));
   return L.join('\n');
+}
+
+function copyOverview(btn) {
+  const text = overviewText();
+  if (!text) return;
+  navigator.clipboard.writeText(text)
+    .then(() => flash(btn, 'Overview copied'))
+    .catch(() => flash(btn, "Couldn't copy"));
+}
+
+function downloadOverview(btn) {
+  const text = overviewText();
+  if (!text) return;
+  // The person's own date, not UTC's.
+  const d = new Date(synthesis.at || Date.now());
+  const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  download(`overview-of-${synthesis.sources.length}-videos-${day}.txt`, `${text}\n`);
+  flash(btn, 'Saved to Downloads', 2400);
 }
 
 // ── Plan and balance ─────────────────────────────────────────────────────────
@@ -941,13 +1267,25 @@ const SIGNIN_NEEDED = new Set(['SIGNIN_REQUIRED', 'AUTH_REQUIRED', 'AUTH_EXPIRED
 const SIGNIN_STOP = new Set([...SIGNIN_NEEDED, 'SIGNIN_UNAVAILABLE']);
 // A build without a Google client id. Known before anything is pressed.
 const NO_SIGNIN_TEXT = "Sign-in isn't available in this version.";
+// The browser is online, so it is Roughcut's server that did not answer.
+// "No connection" then sent people to restart their Wi-Fi.
+const SERVER_DOWN = "Roughcut isn't answering right now. Try again in a few minutes.";
+// The panel says "couldn't make a summary of this video" for these; here they
+// only ever come from a combine.
+const NO_OVERVIEW = "Roughcut couldn't make an overview of these videos.";
+// Under a sign-in that was cancelled or failed: Google's block page for a
+// managed account closes as a cancel, and retrying the same account is futile.
+const SIGNIN_HINT = 'Work or school account? Your admin may block new apps. Try a personal Google account.';
+const HINT_CODES = new Set(['SIGNIN_CANCELLED', 'SIGNIN_FAILED', 'SIGNIN_REFUSED']);
+// The words the panel uses for the same answers (content.js ERROR_TEXT).
 const ERRORS = {
   LIMIT_REACHED: 'Not enough free credits left.',
   NO_CREDITS: 'Not enough credits left.',
   CHECKOUT_OPEN: 'You already opened a payment page. Finish it there, or try again in 15 minutes.',
-  RATE_LIMITED: 'Too many tries. Try later.',
+  RATE_LIMITED: 'Too many requests. Wait a minute.',
   BILLING_UNAVAILABLE: 'Checkout is down. Try again shortly.',
   NETWORK: 'No connection. Check your internet.',
+  VIDEO_UNAVAILABLE: "Roughcut can't open this video. Private and members-only videos can't be read.",
   SIGNIN_REQUIRED: 'Sign in with Google to summarize.',
   SIGNIN_CANCELLED: 'Sign-in was cancelled.',
   SIGNIN_FAILED: "Sign-in didn't complete. Try again.",
@@ -958,33 +1296,69 @@ const ERRORS = {
   AUTH_REQUIRED: 'Sign in with Google to continue.',
   AUTH_EXPIRED: 'Your sign-in expired. Sign in again.',
   NEED_TWO_VIDEOS: 'Select two summarized videos.',
-  TOO_MANY_VIDEOS: `Max ${MAX_COMBINE} videos.`,
+  TOO_MANY_VIDEOS: `Up to ${MAX_COMBINE} videos at once.`,
   UPSTREAM_FAILED: 'No response. Try again.',
   CAPACITY: 'Busy right now. Try again shortly.',
   IN_PROGRESS: 'Already running. Try again shortly.',
-  MODEL_DECLINED: 'The AI declined this. Try in a few hours.',
-  TRUNCATED_RESPONSE: 'Answer cut off. Try again.',
-  BAD_JSON: 'Unreadable answer. Try again.',
-  BAD_SHAPE: 'Unreadable answer. Try again.',
-  EMPTY_RESPONSE: 'Empty answer. Try again.',
+  MODEL_DECLINED: NO_OVERVIEW,
+  TRUNCATED_RESPONSE: NO_OVERVIEW,
+  BAD_JSON: NO_OVERVIEW,
+  BAD_SHAPE: NO_OVERVIEW,
+  EMPTY_RESPONSE: NO_OVERVIEW,
   NOT_LINKED: 'No purchase on this account yet.',
   BAD_PLAN: 'Plan unavailable. Pick another.',
   ALREADY_SUBSCRIBED: 'Already subscribed. Use Manage plan.',
 };
 const GENERIC_ERROR = 'Something went wrong. Try again.';
 
-// Users never see a raw code. "Not counted" is only ever the server's word:
-// `charged` is 0 exactly when nothing was kept, and a paywall never charged.
-// Nor does a sign-in problem, where the words would only raise a question.
+// Users never see a raw code. "No credits used" is only ever the server's
+// word: `charged` is 0 exactly when nothing was kept, and a paywall never
+// charged. Nor does a sign-in problem, where the words would only raise a
+// question.
 function errorText(res) {
   const code = typeof res === 'string' ? res : res?.error;
   // The same code comes from a build with no client id and from the server's
   // half of sign-in being down. Only this side can tell them apart.
   if (code === 'SIGNIN_UNAVAILABLE' && !signInConfigured()) return NO_SIGNIN_TEXT;
-  const text = ERRORS[code] || GENERIC_ERROR;
+  // A 5xx with no code of ours is Cloudflare answering for the server.
+  const down = (code === 'NETWORK' && navigator.onLine !== false) || /^SERVICE_5\d\d$/.test(code || '');
+  const text = code === 'DAILY_LIMIT' ? dailyLimitText(res)
+    : code === 'CHECKOUT_OPEN' ? checkoutOpenText(res)
+    : down ? SERVER_DOWN : ERRORS[code] || GENERIC_ERROR;
   const quiet = PAYWALL.has(code) || SIGNIN_NEEDED.has(code)
     || /^SIGNIN_/.test(code || '') || code === 'BAD_AUTH_REQUEST';
-  return res?.charged === 0 && !quiet ? `${text} Not counted.` : text;
+  return res?.charged === 0 && !quiet ? `${text} No credits used.` : text;
+}
+
+// When Roughcut's own daily allowance lifts (midnight UTC), in the person's
+// own day, as the panel says it.
+function limitLifts(resetsAt) {
+  const d = resetsAt ? new Date(resetsAt) : null;
+  if (!d || Number.isNaN(d.getTime())) return 'tomorrow';
+  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString() ? `at ${time}` : `tomorrow at ${time}`;
+}
+
+// The panel's words for the same limit. Customers draw on a separate
+// allowance, so theirs does not say "free".
+function dailyLimitText(res) {
+  const when = limitLifts(res?.resetsAt);
+  return res?.pool === 'paid'
+    ? `Roughcut has reached today's limit. Summaries work again ${when}.`
+    : `Roughcut has reached today's free limit. Free summaries work again ${when}.`;
+}
+
+// A first purchase holds one checkout open for a quarter of an hour, and the
+// server names it and when the hold ends. Said as the panel says it: a bare
+// "you already opened a payment page" blocked the plan they now wanted
+// without saying which page, or how to get it back.
+function checkoutOpenText(res) {
+  const p = PLANS.find(x => x.id === res?.plan);
+  if (!p) return ERRORS.CHECKOUT_OPEN;
+  const once = p.per === 'once';
+  const d = res.retryAt ? new Date(res.retryAt) : null;
+  const at = d && !Number.isNaN(d.getTime()) ? d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
+  return `Your ${once ? `${p.price} pack` : p.name} checkout is still open. Click ${once ? `the ${p.price} link` : p.name} to reopen it, or choose another plan ${at ? `after ${at}` : 'in 15 minutes'}.`;
 }
 
 const PLAN_NAMES = { starter: 'Starter', standard: 'Standard', pro: 'Pro' };
@@ -1004,9 +1378,12 @@ function planState(a) {
 }
 
 // Stays in step with the account, not just the view: a signed-out user of a
-// build that cannot sign in has nowhere for it to lead.
+// build that cannot sign in has nowhere for it to lead, and on the library
+// the sign-in prompt at the top is the one way in.
 function syncFooterGet() {
-  $('footer-get').hidden = $('app').dataset.view === 'plans' || (!account?.signedIn && !signInConfigured());
+  const view = $('app').dataset.view;
+  const out = !account?.signedIn;
+  $('footer-get').hidden = view === 'plans' || (out && !signInConfigured()) || (out && view === 'library');
 }
 
 function paintPlan() {
@@ -1115,15 +1492,22 @@ function paintPlan() {
     : subscribed ? `${PLAN_NAMES[a.plan]} · ${shown} left`
     : left;
 
+  // Whose credits these are, on every screen: spending the wrong account's
+  // credits, or filling the wrong library, starts with not seeing which one.
   const fc = $('footer-credits');
   fc.textContent = '';
   if (!signedIn) {
     fc.append(configured ? `${FREE_CREDITS} free credits a month` : 'Sign-in unavailable');
-  } else if (shown === 0) {
-    fc.append('No credits left');
   } else {
-    fc.appendChild(el('span', 'n', String(shown)));
-    fc.append(` credit${shown === 1 ? '' : 's'} left`);
+    if (a.email) {
+      const who = el('span', 'who', a.email);
+      who.title = a.email;
+      fc.append(who, el('span', 'dot', '·'));
+    }
+    const bal = el('span', 'bal');
+    if (shown === 0) bal.append('No credits left');
+    else bal.append(el('span', 'n', String(shown)), ` credit${shown === 1 ? '' : 's'} left`);
+    fc.appendChild(bal);
   }
   const get = $('footer-get');
   // Same word as the nudge beside it: anyone who has paid before tops up.
@@ -1173,6 +1557,14 @@ function paintCreditNudge(a, total) {
   $('credit-nudge-body').textContent = body;
   // A cancelled sign-in is a choice, so only a real failure is shown in red.
   $('credit-nudge-body').classList.toggle('is-error', Boolean(!signedIn && signInMsg && signInMsg.error));
+  const hint = $('credit-nudge-hint');
+  hint.textContent = SIGNIN_HINT;
+  hint.hidden = !(!signedIn && signInMsg?.hint);
+  // A toolbar popup closes the moment Google's window opens, which looks
+  // like a crash unless it was said first. A tab stays open.
+  const note = $('credit-nudge-note');
+  note.textContent = inTab ? 'Google opens in a new window.' : "Google opens in a new window. Open Roughcut again when you're done.";
+  note.hidden = !(!signedIn && configured);
   // Matches whatever the plans screen calls it, so one screen never offers the
   // same destination under two names.
   const go = $('credit-nudge-go');
@@ -1189,7 +1581,7 @@ async function billing(btn, message) {
   try {
     const res = await chrome.runtime.sendMessage(message);
     // Closing Google's window is a choice, said in the neutral account note.
-    if (res?.error === 'SIGNIN_CANCELLED') { signInMsg = { text: errorText(res), error: false }; paintAccount(); }
+    if (res?.error === 'SIGNIN_CANCELLED') { signInMsg = { text: errorText(res), error: false, hint: true }; paintAccount(); }
     else if (res?.error) $('plan-error').textContent = errorText(res);
   } catch {
     $('plan-error').textContent = GENERIC_ERROR;
@@ -1207,6 +1599,16 @@ function paintAccount() {
   if (!who || !out) return;
   const signedIn = Boolean(account && account.signedIn);
   const configured = signInConfigured();
+  // Under the plans title, before anyone pays: credits go to this account,
+  // whatever email is typed at checkout. "Not you?" signs out, so the right
+  // person can sign in.
+  const email = signedIn ? account.email || '' : '';
+  $('plans-for').hidden = !email;
+  $('plans-for-email').textContent = email ? `For ${email}` : '';
+  $('plans-for-email').title = email;
+  // The line at the bottom says the same, so it stays only for an account
+  // with no address to show, and for the signed-out note.
+  $('account-row').hidden = Boolean(email);
   who.textContent = signedIn
     ? (account.email ? `Signed in as ${account.email}` : 'Signed in with Google')
     : configured ? 'Your free credits and plan follow your Google account, on any computer' : '';
@@ -1220,10 +1622,13 @@ function paintAccount() {
   const note = $('plan-signin-note');
   note.textContent = !signedIn && signInMsg ? signInMsg.text : '';
   note.classList.toggle('is-error', Boolean(!signedIn && signInMsg && signInMsg.error));
+  const hint = $('plan-signin-hint');
+  hint.textContent = SIGNIN_HINT;
+  hint.hidden = !(!signedIn && signInMsg?.hint);
 }
 
-async function signOutAccount() {
-  const out = $('account-signout');
+async function signOutAccount(ev) {
+  const out = ev?.currentTarget || $('account-signout');
   out.disabled = true;
   signInMsg = null;
   try {
@@ -1270,24 +1675,9 @@ async function loadAccount() {
   if (fresh && typeof fresh.free === 'number' && seq === accountReads) setAccount(fresh);
 }
 
-// ── Markdown folder ──────────────────────────────────────────────────────────
+// ── Save to a folder ─────────────────────────────────────────────────────────
 let vaultHandle = null;
 let vaultLoaded = false; // true once initVault has read the stored folder handle
-
-async function paintStorage() {
-  const { bytes, pressure } = await vault.storageUsed();
-  const pct = Math.min(100, Math.round(pressure * 100));
-  $('storage-label').textContent = `${vault.formatBytes(bytes)} in Chrome`;
-  const bar = $('storage-meter');
-  bar.style.width = `${Math.max(2, pct)}%`;
-  bar.style.background = pct >= 85 ? 'var(--yts-danger)' : pct >= 60 ? 'var(--yts-gold-400)' : 'var(--yts-em-400)';
-
-  // Storage is uncapped, so this only matters once it is big enough to slow
-  // the profile down — and then the folder is the honest remedy.
-  if (pct >= 60 && !vaultHandle) {
-    paintVault('Filling up — connect a folder.');
-  }
-}
 
 // The folder offer lives in settings (the gear): in the list it read as one
 // more thing to manage.
@@ -1340,11 +1730,14 @@ async function syncVault(silent = false) {
   }
   if (!silent) paintVault('Writing…');
 
-  const { written, failed } = await vault.syncAll(vaultHandle, entries);
+  // Each summary is written once (see vault.js), so this counts new files.
+  const { written, failed, total } = await vault.syncAll(vaultHandle, entries);
+  const files = `${written} new file${written === 1 ? '' : 's'}`;
   paintVault(
-    written === 0 && failed === 0 ? 'Nothing to export yet.'
-    : failed ? `${written} written, ${failed} failed.`
-    : `${written} file${written === 1 ? '' : 's'} synced`
+    total === 0 ? 'Nothing to export yet.'
+    : failed ? `${files} · ${failed} failed`
+    : written ? files
+    : 'No new files'
   );
 }
 
@@ -1378,6 +1771,13 @@ function wire() {
 
   $('act-summarize').addEventListener('click', summarizeSelected);
   $('act-combine').addEventListener('click', combineSelected);
+  $('select-clear').addEventListener('click', () => {
+    letGo([...selected]);
+    selected.clear();
+    batchNote = '';
+    resumeAction = null;
+    render();
+  });
   $('act-collect').addEventListener('click', () => {
     const p = $('collect-picker');
     const open = p.hidden;
@@ -1385,13 +1785,8 @@ function wire() {
     p.hidden = !open;
   });
 
-  $('detail-copy').addEventListener('click', async (ev) => {
-    if (!currentEntry) return;
-    await navigator.clipboard.writeText(formatText(currentEntry));
-    flash(ev.currentTarget, 'Copied');
-  });
-  $('detail-txt').addEventListener('click', () => currentEntry && download(`${slug(currentEntry.title) || currentEntry.videoId}.txt`, formatText(currentEntry), 'text/plain'));
-  $('detail-md').addEventListener('click', () => currentEntry && download(`${slug(currentEntry.title) || currentEntry.videoId}.md`, formatMarkdown(currentEntry), 'text/markdown'));
+  $('detail-copy').addEventListener('click', (ev) => copyDetail(ev.currentTarget));
+  $('detail-download').addEventListener('click', (ev) => downloadDetail(ev.currentTarget));
   $('detail-open').addEventListener('click', () => {
     const url = currentEntry && safeWatchUrl(currentEntry);
     if (url) chrome.tabs.create({ url });
@@ -1401,10 +1796,8 @@ function wire() {
     b.addEventListener('click', () => selectDetailTab(b.dataset.dtab));
   }
 
-  $('synth-copy').addEventListener('click', async (ev) => {
-    await navigator.clipboard.writeText(synthesisText());
-    flash(ev.currentTarget, 'Copied');
-  });
+  $('synth-copy').addEventListener('click', (ev) => copyOverview(ev.currentTarget));
+  $('synth-download').addEventListener('click', (ev) => downloadOverview(ev.currentTarget));
 
   $('nudge-go').addEventListener('click', async () => {
     setView('settings');
@@ -1430,6 +1823,7 @@ function wire() {
   $('plan-manage').addEventListener('click', (ev) => billing(ev.currentTarget, { type: 'OPEN_PORTAL' }));
   $('account-signout').addEventListener('click', signOutAccount);
   $('settings-signout').addEventListener('click', signOutAccount);
+  $('plans-not-you').addEventListener('click', signOutAccount);
 }
 
 // The tab Chrome opens once, right after install. Without it nothing tells a
@@ -1440,8 +1834,9 @@ function paintWelcome() {
   if (!WELCOME) return;
   $('welcome-extra').hidden = false;
   $('empty-title').textContent = 'Welcome to Roughcut';
+  const who = account?.email ? ` as ${account.email}` : '';
   $('empty-body').textContent = account?.signedIn
-    ? "You're signed in. Open any YouTube video and press Summarize in the Roughcut panel on the right."
+    ? `You're signed in${who}. Open any YouTube video and press Summarize in the Roughcut panel on the right.`
     : `First, sign in with Google above to get ${FREE_CREDITS} free credits a month. Then open any YouTube video and press Summarize in the Roughcut panel on the right.`;
 }
 
@@ -1452,6 +1847,8 @@ async function init() {
     $('welcome-youtube').addEventListener('click', () => chrome.tabs.create({ url: 'https://www.youtube.com/' }));
     paintWelcome();
   }
+  // A toolbar popup has no tab of its own.
+  inTab = WELCOME || Boolean(await chrome.tabs.getCurrent().catch(() => null));
 
   if (location.hash === '#plans') setView('plans');
 
@@ -1462,22 +1859,36 @@ async function init() {
   // selected, before anything else claims the view.
   await resumePendingSignIn().catch(() => {});
   // A deep link to Plans wins; the result keeps until the next ordinary open.
-  if (location.hash !== '#plans') await openPendingSynthesis().catch(() => {});
+  if (location.hash !== '#plans') await openPendingOverview().catch(() => {});
   await initVault();
-  await paintStorage();
   await paintNudge();
+  await paintPinTip().catch(() => {});
+}
+
+// The library lives behind the toolbar icon, which Chrome hides under the
+// puzzle piece until it is pinned. Said once, and only while unpinned; the
+// welcome page has its own tip.
+const PIN_TIP_KEY = 'pin_tip_shown';
+async function paintPinTip() {
+  if (WELCOME || $('app').dataset.view !== 'library') return;
+  const { [PIN_TIP_KEY]: shown } = await chrome.storage.local.get(PIN_TIP_KEY);
+  if (shown) return;
+  const settings = await chrome.action.getUserSettings?.().catch(() => null);
+  if (settings?.isOnToolbar) return;
+  $('pin-tip').hidden = false;
+  await chrome.storage.local.set({ [PIN_TIP_KEY]: true });
 }
 
 init();
 
-// Signed out, the library shown is the empty guest one, which says why.
+// One empty library for everyone: the sign-in prompt above already asks a
+// signed-out person, and a brand-new one has no library to "see" yet. Signed
+// in, an empty list on a second computer says how to get paid summaries back.
 function paintEmpty() {
   if (WELCOME) return;
-  const out = !account?.signedIn;
-  $('empty-title').textContent = out ? 'Sign in to see your library' : 'No summaries yet';
-  $('empty-body').textContent = out
-    ? 'Each Google account has its own library. Sign in and yours is here.'
-    : 'Open a YouTube video and press Summarize.';
+  $('empty-title').textContent = 'No summaries yet';
+  $('empty-body').textContent = 'Open a YouTube video and press Summarize.';
+  $('empty-hint').hidden = !account?.signedIn;
 }
 
 let shownOwner = null;
@@ -1489,12 +1900,16 @@ async function followOwner() {
   if (first) return;
   // The selection stays: rows are looked up in this account's own list, and
   // a sign-in from a selection must find what was picked (signed-out saves
-  // move into the account). A batch or combine running here watches the
-  // account itself, and a refused session flips to guest and back while it
-  // is renewed, so what is on screen is left to them until they finish.
-  if (!batchRunning && !combineRunning) {
+  // move into the account). A combine running here watches the account
+  // itself, and a refused session flips to guest and back while it is
+  // renewed, so what is on screen is left to it until it finishes. A batch
+  // runs in the background and keeps a record per account.
+  batchWasActive = false;
+  forgotten.clear();
+  if (!combineRunning) {
     currentEntry = null;
     synthesis = null;
+    overviews = [];
     $('search').value = '';
     if (['detail', 'synthesis'].includes($('app').dataset.view)) setView('library');
   }
@@ -1506,9 +1921,9 @@ async function followOwner() {
   await initVault().catch(() => {});
 }
 
-// Runs finishing in a tab or the worker change the library, the queue and the
-// running set while this is open; the list follows without a reopen. Mid-batch
-// the rows refresh too, but the progress label is the batch's own.
+// Runs finishing in a tab or the worker change the library, the queue, the
+// running set and the batch record while this is open; the list and each
+// row's batch status follow without a reopen.
 let reloadTimer = null;
 chrome.storage.onChanged.addListener((changes, area) => {
   // The session token counts as much as the account record: a sign-in or
@@ -1517,8 +1932,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
   // A sign-in, sign-out or switch of account shows that account's own
   // library and folder (see owner.js).
   if (area === 'local' && (changes.account || changes.session)) followOwner();
-  const saved = (k) => k.startsWith('library:') || k.startsWith('queue:') || k.startsWith('collections:');
-  const listChanged = (area === 'local' && Object.keys(changes).some(saved)) || (area === 'session' && changes.running);
+  const saved = (k) => k.startsWith('library:') || k.startsWith('queue:') || k.startsWith('collections:') || k.startsWith('overviews:');
+  const listChanged = (area === 'local' && Object.keys(changes).some(saved))
+    || (area === 'session' && (changes.running || Object.keys(changes).some(k => k.startsWith('batch:'))));
   if (!listChanged) return;
   clearTimeout(reloadTimer);
   reloadTimer = setTimeout(() => { reload().catch(() => {}); }, 150);

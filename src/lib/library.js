@@ -91,5 +91,13 @@ export async function updateLibraryEntry(meta, patch, owner) {
 
   library[meta.videoId] = { ...existing, ...patch, savedAt: Date.now() };
   prune(library, meta.videoId);
-  await chrome.storage.local.set({ [key]: library });
+  // A summarized video is no longer waiting, wherever it was summarized. Left
+  // on the saved list, it came back as "not summarized" once its summary was
+  // deleted. One write for both, so neither list is seen without the other.
+  const out = { [key]: library };
+  if (queue[meta.videoId]) {
+    delete queue[meta.videoId];
+    out[queueKey] = queue;
+  }
+  await chrome.storage.local.set(out);
 }

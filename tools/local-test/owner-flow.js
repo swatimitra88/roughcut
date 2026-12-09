@@ -66,7 +66,8 @@ const waitState = (s, ms = 30000) => kit.waitFor(async () => (await kit.panel(pa
     check('S1 after sign-out the panel drops A\'s summary', (await kit.panel(page)).state === 'idle', await kit.panel(page));
     await page.screenshot({ path: path.join(SHOTS, '2-panel-after-sign-out.png') });
     L = await popupList();
-    check('S2 after sign-out the library is empty and says why', L.rows === 0 && L.empty === 'Sign in to see your library', { rows: L.rows, empty: L.empty });
+    // The sign-in prompt at the top says why; the empty list no longer repeats it.
+    check('S2 after sign-out the library is empty', L.rows === 0 && L.empty === 'No summaries yet', { rows: L.rows, empty: L.empty });
     await L.p.screenshot({ path: path.join(SHOTS, '3-library-signed-out.png') }); await L.p.close();
     check('S3 nothing was deleted', (await keys()).includes(`library:u:${A}`));
 
@@ -129,8 +130,14 @@ const waitState = (s, ms = 30000) => kit.waitFor(async () => (await kit.panel(pa
     await kit.control(PORT, `/test/expire?uid=${A}`);
     await kit.stubGoogle(browser, { silent: 'ok' });
     await bp.evaluate(() => document.getElementById('act-summarize').click());
-    await kit.waitFor(async () => /done/.test(await bp.evaluate(() => document.getElementById('select-note')?.textContent || '')), 60000);
-    const note = await bp.evaluate(() => document.getElementById('select-note')?.textContent);
+    // A batch that finishes clears its own line, so the wait is for the
+    // library to hold both videos. Its status line is only read for the log:
+    // it is still blank for a moment after the press.
+    await kit.waitFor(async () => {
+      const l = (await kit.storage(browser))[`library:u:${A}`] || {};
+      return Boolean(l[V] && l[Z]);
+    }, 60000);
+    const note = await bp.evaluate(() => document.getElementById('select-status')?.textContent);
     all = await kit.storage(browser);
     const lib = all[`library:u:${A}`] || {};
     check('Q1 every picked video was summarized despite the renewal', picked >= 2 && lib[V] && lib[Z], { picked, note, V: Boolean(lib[V]), Z: Boolean(lib[Z]) });

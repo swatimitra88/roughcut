@@ -6,8 +6,20 @@ stand-in for the Roughcut server. Nothing reaches Google, Gemini or Dodo, so a
 run costs nothing.
 
 ```bash
-node tools/local-test/owner-flow.js
+node tools/local-test/owner-flow.js     # accounts, sign-out, expired sign-in (opens real YouTube)
+node tools/local-test/popup-simple.js   # the library as a plain list
+node tools/local-test/journeys.js       # the journeys the UX review changed
 ```
+
+Run them one after another, never two at once.
+
+`journeys.js` never loads YouTube: each watch page is a stand-in the test
+serves, with a player whose length and ad it sets, and Chrome resolves no host
+but localhost. It checks the price before any charge (during an ad, after
+sign-in, when the server measures more), the daily-limit and
+video-unavailable messages, Copy and Download, the selection bar, Combine's
+saved overviews, a batch that runs with the popup closed, and a checkout still
+open. The folder export is checked first, in Node, with a stand-in folder.
 
 - Each run builds the extension, copies it to `out/` pointed at the fake
   server, and starts Chrome with a fresh throwaway profile under `out/`. Your
@@ -19,4 +31,7 @@ node tools/local-test/owner-flow.js
 
 `kit.js` holds the helpers (launch, sign in through a stubbed Google window,
 open a video, read the panel's state). The fake server's `/test/*` routes set
-who signs in next, how long a summary takes, and which session to refuse.
+who signs in next, how long a summary takes, which session to refuse, a
+video's measured length (its price), a refusal such as `DAILY_LIMIT` or
+`VIDEO_UNAVAILABLE`, an account's credits and a checkout still open; see the
+top of `fake-server.js`.

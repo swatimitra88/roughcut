@@ -456,6 +456,20 @@ That applies two files, both safe to run again:
   rows. The privacy policy says none of them are stored, so it must have run
   before that page goes live.
 
+**Claim charges, once, before the deploy that needs them.** The Worker with
+the 240-second read deadline records each read's charge on its claim, so
+`maintenance()` refunds a read that died instead of deleting its claim. Apply
+the columns first, from `worker/`:
+
+```bash
+npm run db:backup && npm run db:migrate-claims
+```
+
+`migrations/0009_claim_charges.sql` only adds columns, so the Worker running
+today is unaffected. Without it the new Worker still refunds failures it sees,
+but a read that dies mid-way keeps its credits spent, as before. A second run
+stops at "duplicate column name" and changes nothing.
+
 **Deleting an account.** The privacy policy promises deletion within 30 days of
 a request to support@. From `worker/`:
 
@@ -480,7 +494,8 @@ project as the backstop.
 Free credits are limited per Google account, and nothing limits how many
 accounts one person holds (the per-network cap is gone), so this cap is the
 only bound on total free spend. Someone with many accounts can use up the
-day's free budget for everyone. That shows up as free users seeing "Busy right
-now. Try again shortly." rather than as a bill; paid calls draw on
-`DAILY_PAID_CAP` and are not affected.
+day's free budget for everyone. That shows up as free users being refused
+with `DAILY_LIMIT` (the reply carries `resetsAt`, the next midnight UTC, and
+`pool`) rather than as a bill; paid calls draw on `DAILY_PAID_CAP` and are not
+affected.
 

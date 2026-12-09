@@ -14,7 +14,7 @@ Keep this file the single source so the listing and the product never drift.
 **Detailed description:**
 
 ```
-Roughcut adds a panel to every YouTube video you watch. One click and you get:
+Roughcut adds a panel beside the YouTube videos you watch. One click and you get:
 
 • A summary: the key takeaways, then the full picture in plain prose.
 • Chapters: the video split into sections you can click to jump straight to.
@@ -22,9 +22,13 @@ Roughcut adds a panel to every YouTube video you watch. One click and you get:
   with the segments viewers rewatch most marked.
 
 Everything is read from the video itself by an AI model, so it works on videos
-with no description, no chapters and no transcript. Roughcut reads every minute
-of a video up to 3 hours long. For a longer video it reads the first 3 hours, and
-the Summarize button says "first 3h" before you pay.
+with no description, no chapters and no transcript. Roughcut listens as well as
+watches, so a video with little talking gets a short summary. Roughcut reads
+every minute of a video up to 3 hours long. For a longer video it reads the
+first 3 hours, and the Summarize button says "first 3h" before you pay.
+
+Works on regular YouTube videos, not Shorts or live streams. Summaries are always
+in English, whatever language the video is in.
 
 Your library lives in your browser, and each Google account has its own: signing
 out hides it from the next person on that computer, and signing back in brings
@@ -36,9 +40,9 @@ keep your whole library as files in a folder on your computer.
 Sign in with Google and get 5 free credits a month. A video costs 1 credit for
 every 30 minutes of its length, and the price shows right under the Summarize
 button before you start. Paid plans start at $5 a month for 20 credits, or buy
-20 once for $6 with no subscription. Your free credits, your plan and every video
-you've paid for follow your Google account to any computer, and a video you've
-paid for opens again free.
+20 once for $6 with no subscription. Prices include tax. Your credits and plan
+follow your Google account to any computer, and every video you've paid for
+reopens free on any computer. Your library is kept on each computer.
 
 Roughcut never downloads, stores or redistributes video. Your library is stored
 only in Chrome. Signing in shares only your Google account ID and email address
@@ -85,8 +89,8 @@ Paste into the item's test instructions field, so the reviewer is not stopped by
 the sign-in on the first video:
 
 ```
-No test account is needed: any Google account works. Open any YouTube video and
-the Roughcut panel appears beside it. Press Summarize. The first time, Roughcut
+No test account is needed: any Google account works. Open any regular YouTube
+video (not a Short) and the Roughcut panel appears beside it. Press Summarize. The first time, Roughcut
 asks you to sign in with Google; it receives only your email address and Google
 account ID. Each video produces its summary, chapters and clips together. Each
 Google account gets 5 free credits a month, and a video costs 1 credit for every

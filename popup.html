@@ -48,12 +48,15 @@
 
         <div id="state-bar">
           <button class="state-chip is-active" type="button" data-state="all">All</button>
-          <button class="state-chip" type="button" data-state="pending">Not summarized<span class="count mono" id="pending-count"></span></button>
+          <button class="state-chip" type="button" data-state="pending">Saved for later<span class="count mono" id="pending-count"></span></button>
           <button class="state-chip" type="button" data-state="done">Summarized</button>
         </div>
 
         <div id="collection-bar" hidden></div>
-        
+
+        <!-- Shown once, and only while Roughcut is not pinned: the toolbar
+             icon is where the library lives. -->
+        <p id="pin-tip" class="pin-tip" hidden>Pin Roughcut from the puzzle piece in Chrome's toolbar to find your library anytime.</p>
 
         <div id="search-row" hidden>
           <svg class="search-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7.1" cy="7.1" r="4.1"/><path d="M10.2 10.2 13 13"/></svg>
@@ -64,8 +67,10 @@
           <div id="credit-nudge-text">
             <p id="credit-nudge-title"></p>
             <p id="credit-nudge-body"></p>
+            <p id="credit-nudge-hint" class="signin-hint" hidden></p>
           </div>
           <button id="credit-nudge-go" class="sel-act is-primary" type="button">Get more</button>
+          <p id="credit-nudge-note" hidden></p>
         </div>
 
         <div id="vault-nudge" hidden>
@@ -87,20 +92,29 @@
           </div>
           <h2 id="empty-title" class="state-title">No summaries yet</h2>
           <p id="empty-body" class="state-body">Open a YouTube video and press Summarize.</p>
+          <p id="empty-hint" class="state-body empty-hint" hidden>Made summaries on another computer? Open the video and press Open summary. It's free.</p>
           <div id="welcome-extra" hidden>
+            <p class="state-body welcome-fact">1 credit covers up to 30 minutes of video, with the summary, chapters and clips together.</p>
+            <p class="state-body welcome-fact">Summaries are in English, whatever the video's language.</p>
             <button id="welcome-youtube" class="sel-act is-primary" type="button">Open YouTube</button>
             <p class="state-body welcome-tip">To reach your library later, click the puzzle piece in Chrome's toolbar and pin Roughcut.</p>
           </div>
         </div>
 
+        <!-- Three lines: what is ticked, only the buttons that work right now,
+             then quiet info (a batch's progress, the price or a hint). -->
         <div id="select-bar" hidden>
-          <span id="select-count" class="mono"></span>
-          <div id="select-actions">
-            <button id="act-summarize" class="sel-act" type="button">Summarize</button>
-            <button id="act-combine" class="sel-act is-primary" type="button">Combine</button>
+          <div id="select-head">
+            <span id="select-count" class="mono"></span>
+            <button id="select-clear" class="plan-link" type="button">Clear</button>
           </div>
-          <button id="act-collect" class="sel-collect" type="button">Add to collection</button>
+          <div id="select-actions">
+            <button id="act-summarize" class="sel-act is-primary" type="button" hidden>Summarize</button>
+            <button id="act-combine" class="sel-act is-primary" type="button" hidden>Combine</button>
+            <button id="act-collect" class="sel-act" type="button" hidden>Move to…</button>
+          </div>
           <div id="collect-picker" hidden></div>
+          <p id="select-status" class="select-note"></p>
           <p id="select-note" class="select-note"></p>
         </div>
 
@@ -119,6 +133,7 @@
             <p id="detail-meta">
               <span id="detail-channel"></span><span class="sep" aria-hidden="true"></span><span id="detail-time" class="mono"></span>
             </p>
+            <p id="detail-coverage" class="d-coverage" hidden></p>
             <div id="detail-chips"></div>
           </div>
         </div>
@@ -159,8 +174,7 @@
 
         <div id="detail-actions">
           <button id="detail-copy" class="ghost" type="button">Copy</button>
-          <button id="detail-txt" class="ghost mono" type="button">.txt</button>
-          <button id="detail-md" class="ghost mono" type="button">.md</button>
+          <button id="detail-download" class="ghost" type="button">Download</button>
           <button id="detail-open" class="ghost is-open-action" type="button">
             <span>Watch</span>
             <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.6 10.4 10.4 5.6"/><path d="M6.4 5.6h4v4"/></svg>
@@ -168,35 +182,46 @@
         </div>
       </section>
 
-      <!-- ── SYNTHESIS ──────────────────────────────────────────────────── -->
-      <section id="view-synthesis" class="view view-overlay" aria-label="Collection synthesis">
+      <!-- ── OVERVIEW (several summaries combined) ──────────────────────── -->
+      <section id="view-synthesis" class="view view-overlay" aria-label="Overview">
         <div id="synth-loading" class="empty" hidden>
           <h2 class="state-title">Combining summaries</h2>
-          <p class="state-body">Finding themes, conflicts and gaps.</p>
+          <p class="state-body">Finding themes, disagreements and gaps.</p>
         </div>
         <div id="synth-error" class="empty" hidden>
           <h2 class="state-title">Couldn't combine</h2>
           <p class="state-body" id="synth-error-msg"></p>
         </div>
         <div id="synth-body" hidden>
-          <div class="block">
-            <p class="label"><span class="tick" aria-hidden="true"></span>Overview<span class="label-rule" aria-hidden="true"></span></p>
-            <p id="synth-overview"></p>
-          </div>
-          <div class="block" id="synth-themes-block">
-            <p class="label"><span class="tick" aria-hidden="true"></span>Themes<span class="label-rule" aria-hidden="true"></span><span class="count mono" id="synth-theme-count"></span></p>
-            <ol id="synth-themes" class="rail-list"></ol>
-          </div>
-          <div class="block" id="synth-conflicts-block">
-            <p class="label"><span class="tick" aria-hidden="true"></span>Disagreements<span class="label-rule" aria-hidden="true"></span></p>
-            <ul id="synth-conflicts"></ul>
-          </div>
-          <div class="block" id="synth-gaps-block">
-            <p class="label"><span class="tick" aria-hidden="true"></span>Gaps<span class="label-rule" aria-hidden="true"></span></p>
-            <ul id="synth-gaps"></ul>
+          <div id="synth-scroll">
+            <div id="synth-head">
+              <h2 id="synth-title"></h2>
+              <p id="synth-time" class="mono"></p>
+            </div>
+            <div class="block">
+              <p class="label"><span class="tick" aria-hidden="true"></span>Summary<span class="label-rule" aria-hidden="true"></span></p>
+              <p id="synth-overview"></p>
+            </div>
+            <div class="block" id="synth-themes-block">
+              <p class="label"><span class="tick" aria-hidden="true"></span>Themes<span class="label-rule" aria-hidden="true"></span><span class="count mono" id="synth-theme-count"></span></p>
+              <ol id="synth-themes" class="rail-list"></ol>
+            </div>
+            <div class="block" id="synth-conflicts-block">
+              <p class="label"><span class="tick" aria-hidden="true"></span>Disagreements<span class="label-rule" aria-hidden="true"></span></p>
+              <ul id="synth-conflicts"></ul>
+            </div>
+            <div class="block" id="synth-gaps-block">
+              <p class="label"><span class="tick" aria-hidden="true"></span>Gaps<span class="label-rule" aria-hidden="true"></span></p>
+              <ul id="synth-gaps"></ul>
+            </div>
+            <div class="block">
+              <p class="label"><span class="tick" aria-hidden="true"></span>Sources<span class="label-rule" aria-hidden="true"></span></p>
+              <ol id="synth-sources"></ol>
+            </div>
           </div>
           <div id="synth-actions">
             <button id="synth-copy" class="ghost" type="button">Copy</button>
+            <button id="synth-download" class="ghost" type="button">Download</button>
           </div>
         </div>
       </section>
@@ -217,15 +242,20 @@
                and plans both belong to a Google account. -->
           <button id="plan-signin" class="primary" type="button" hidden>Sign in with Google</button>
           <p id="plan-signin-note" class="select-note"></p>
+          <p id="plan-signin-hint" class="select-note signin-hint" hidden></p>
         </div>
 
         <div class="group">
           <p class="label"><span class="tick" aria-hidden="true"></span><span id="plans-label">Plans</span><span class="label-rule" aria-hidden="true"></span></p>
+          <!-- Credits and a plan go to the Google account signed in here, not
+               to the email typed at checkout, so it is said before paying. -->
+          <p id="plans-for" class="select-note" hidden><span id="plans-for-email"></span><span class="sep" aria-hidden="true"></span><button id="plans-not-you" class="plan-link" type="button">Not you?</button></p>
           <p id="plan-failed" hidden>Last payment didn't go through · nothing charged</p>
           <div id="plan-list"></div>
           <p id="plan-pack" class="select-note plan-note" hidden></p>
           <p id="plan-error" class="select-note is-error"></p>
-          <p class="select-note plan-note">Plans renew monthly · Cancel anytime · 1 credit per 30 min of video · Packs last a year</p>
+          <p class="select-note plan-note">Prices include tax · Unused monthly credits don't carry over · Cancel anytime</p>
+          <p class="select-note plan-note">1 credit per 30 min of video · Packs last a year</p>
           <p class="select-note plan-note"><a href="https://rough-cut.in/terms" target="_blank" rel="noopener">Terms</a> · <a href="https://rough-cut.in/refunds" target="_blank" rel="noopener">Refunds</a> · Checkout by Dodo Payments</p>
           <div id="account-row">
             <p id="account-who" class="select-note"></p>
@@ -250,8 +280,8 @@
         </div>
 
         <div class="group" id="vault-group">
-          <p class="label"><span class="tick" aria-hidden="true"></span>Markdown folder<span class="label-rule" aria-hidden="true"></span></p>
-          <p class="about-body" id="vault-blurb" title="An Obsidian vault, Dropbox, anywhere. Written on your machine, synced whenever you open this popup.">Every summary as a Markdown file.</p>
+          <p class="label"><span class="tick" aria-hidden="true"></span>Save to a folder<span class="label-rule" aria-hidden="true"></span></p>
+          <p class="about-body" id="vault-blurb">A copy of every summary as a file in a folder you choose. Updates each time you open this menu.</p>
           <div id="vault-row">
             <span id="vault-name" class="mono"></span>
             <div id="vault-actions">
@@ -261,10 +291,6 @@
             </div>
           </div>
           <p id="vault-status" class="select-note"></p>
-          <div id="storage-row">
-            <span id="storage-label" class="mono"></span>
-            <div class="meter"><div id="storage-meter" class="meter-fill"></div></div>
-          </div>
         </div>
 
         <div class="group">

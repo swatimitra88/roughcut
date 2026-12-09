@@ -11,30 +11,57 @@
 <main><div class="wrap">
 <div id="ok">
 <h1>You're in.</h1>
+<p class="lede" id="ok-plan" hidden></p>
 <p class="lede">Go back to YouTube. Roughcut updates in a few seconds.</p>
+<ul class="list">
+  <li>Receipt sent to your email.</li>
+  <li id="ok-manage">Manage or cancel anytime: Roughcut › Plans</li>
+</ul>
 </div>
 <div id="fail" hidden>
 <h1>Payment didn't go through.</h1>
 <p class="lede">Nothing was charged. Go back to YouTube and pick a plan again, or try a different card.</p>
 </div>
 <div id="pending" hidden>
-<h1>Thanks — confirming your payment.</h1>
+<h1>Thanks. Confirming your payment.</h1>
 <p class="lede">Roughcut updates within a minute of Dodo confirming. Your receipt arrives by email.</p>
 </div>
+<p id="close-tab">You can close this tab.</p>
 <p style="font-size:14px">Questions: <a href="mailto:support@rough-cut.in">support@rough-cut.in</a></p>
 <script>
 // Dodo sends buyers here after both successful and failed payments, with the
-// outcome in the query string. Only the outcome is read; nothing else in the
-// URL is shown or stored.
+// outcome in the query string. The Worker adds ?plan= when it opens the
+// checkout. Only those two are read; nothing else in the URL is shown or
+// stored. A second "?" is read as "&", in case Dodo appends its own
+// parameters with one.
 (function () {
-  var status = (new URLSearchParams(location.search).get('status') || '').toLowerCase();
+  var q = new URLSearchParams(location.search.slice(1).replace(/\?/g, '&'));
+  var status = (q.get('status') || '').toLowerCase();
   var ok = ['succeeded', 'active', 'paid', 'success'];
   var failed = ['failed', 'cancelled', 'canceled', 'declined', 'expired'];
   // No status at all is a bookmark or a bare visit, not a purchase, so it is
   // not told "You're in"; an unfamiliar status is left to the webhook to settle.
   var show = ok.indexOf(status) !== -1 ? 'ok' : failed.indexOf(status) !== -1 ? 'fail' : 'pending';
   ['ok', 'fail', 'pending'].forEach(function (id) { document.getElementById(id).hidden = id !== show; });
-  if (show === 'fail') document.title = "Payment didn't go through — Roughcut";
+  // Matched against known plans only, so the page never echoes the URL.
+  var plans = {
+    starter: 'Starter plan: 20 credits a month.',
+    standard: 'Standard plan: 50 credits a month.',
+    pro: 'Pro plan: 120 credits a month.',
+    pack: 'Credit pack: 20 credits to use within a year.'
+  };
+  var plan = q.get('plan');
+  if (show === 'ok' && Object.prototype.hasOwnProperty.call(plans, plan)) {
+    var line = document.getElementById('ok-plan');
+    line.textContent = plans[plan];
+    line.hidden = false;
+  }
+  // A pack is bought once: there is nothing to manage or cancel.
+  if (plan === 'pack') document.getElementById('ok-manage').hidden = true;
+  if (show === 'fail') {
+    document.getElementById('close-tab').hidden = true;
+    document.title = "Payment didn't go through — Roughcut";
+  }
   if (show === 'pending') document.title = "Confirming your payment — Roughcut";
 })();
 </script>

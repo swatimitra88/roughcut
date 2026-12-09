@@ -49,14 +49,15 @@ function freeMB() {
   } catch { return 4096; }
 }
 
-async function launch({ port, width = 1280, height = 800 }) {
+// args: extra Chrome flags for one suite, e.g. keeping it off the network.
+async function launch({ port, width = 1280, height = 800, args = [] }) {
   for (let i = 0; i < 24 && freeMB() < 1000; i++) await sleep(5000);
   const ext = buildExtension(port);
   const profile = fs.mkdtempSync(path.join(OUT, 'profile-'));
   const browser = await puppeteer.launch({
     executablePath: CHROME, headless: true, pipe: true, enableExtensions: true, userDataDir: profile,
     defaultViewport: { width, height }, protocolTimeout: 300000,
-    args: ['--no-first-run', '--no-default-browser-check', '--mute-audio', '--lang=en-US', '--autoplay-policy=no-user-gesture-required'],
+    args: ['--no-first-run', '--no-default-browser-check', '--mute-audio', '--lang=en-US', '--autoplay-policy=no-user-gesture-required', ...args],
   });
   const id = await browser.installExtension(ext);
   browser.__id = id; browser.__port = port; browser.__profile = profile;

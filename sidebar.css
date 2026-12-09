@@ -466,12 +466,25 @@
   border-color: var(--yts-hairline);
   color: var(--yts-text);
 }
-/* .txt / .md are file extensions — they are code, so they render mono. */
-#yt-summarizer-sidebar #yt-sum-export-txt,
-#yt-summarizer-sidebar #yt-sum-export-md {
-  font-family: var(--yts-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.04em;
+/* LINK — a way on inside a quiet line ("Saved to library", "Open library",
+   "Not you?"). Underlined at rest, since a line of grey text gives no other
+   sign it can be pressed. */
+#yt-summarizer-sidebar .yt-sum-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--yts-border-strong);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+#yt-summarizer-sidebar .yt-sum-link:hover:not(:disabled),
+#yt-summarizer-sidebar .yt-sum-link:focus-visible {
+  color: var(--yts-em-200);
+  text-decoration-color: currentColor;
 }
 /* matches the 1600ms timer already in content.js */
 #yt-summarizer-sidebar .yt-sum-flash,
@@ -539,6 +552,19 @@
 #yt-summarizer-sidebar .yt-sum-usage-side .yt-sum-n { margin-right: 3px; }
 #yt-summarizer-sidebar .yt-sum-usage-side .yt-sum-usage-run .yt-sum-n { margin-right: 0; }
 #yt-summarizer-sidebar .yt-sum-usage-side .yt-sum-more { margin-left: 12px; }
+/* "Signed in as <address>" can be wider than the column: it wraps there
+   instead of pushing the panel wider. */
+#yt-summarizer-sidebar .yt-sum-usage-side.is-who { white-space: normal; min-width: 0; }
+#yt-summarizer-sidebar .yt-sum-usage-side.is-who .yt-sum-usage-run { min-width: 0; overflow-wrap: anywhere; }
+
+/* A press held until the price shows, or the ask for a second one: under the
+   buttons it answers, a step louder than the receipt line. */
+#yt-summarizer-sidebar .yt-sum-idle-note {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--yts-text-muted);
+}
 
 /* ── LOADING ──────────────────────────────────────────────────────────── */
 /* THE GRADUATION RAIL, state one: the rail is in place and an emerald
@@ -775,6 +801,22 @@
 
 #yt-summarizer-sidebar #yt-sum-full-text { margin: 0; }
 
+/* "First 3h of 4h 17m": above the takeaways, so the part read is never taken
+   for the whole video. A label, not a warning: no red, no gold. */
+#yt-summarizer-sidebar .yt-sum-coverage {
+  display: inline-block;
+  margin: 0 0 14px;
+  padding: 3px 8px;
+  border-radius: var(--yts-r-xs);
+  background: var(--yts-surface-1);
+  border: 1px solid var(--yts-border);
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.4;
+  color: var(--yts-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
 /* ── CHAPTERS PANEL ───────────────────────────────────────────────────── */
 /* Ledger rows on the same rail. A timestamp is literally a measurement, so
    it takes the gutter the indices take in the summary panel. */
@@ -987,6 +1029,7 @@
   color: var(--yts-text-faint);
 }
 #yt-summarizer-sidebar .yt-sum-saved-note svg { color: var(--yts-em-400); }
+#yt-summarizer-sidebar .yt-sum-saved-note .yt-sum-link:not(:hover):not(:focus-visible) { color: var(--yts-text-dim); }
 #yt-summarizer-sidebar #yt-sum-saved-extra[hidden] { display: none; }
 
 /* ── STATES: ERROR / LIMIT / NO KEY ───────────────────────────────────── */
@@ -1043,6 +1086,16 @@
   font-variant-numeric: tabular-nums;
 }
 #yt-summarizer-sidebar #yt-sum-upgrade-msg:empty { display: none; }
+/* Whose credits these are: one quiet line, since most people have one
+   account, but it must be read before paying. An address can be wider than
+   the column, so it wraps. */
+#yt-summarizer-sidebar .yt-sum-plans-who {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--yts-text-dim);
+  overflow-wrap: anywhere;
+}
 
 /* PLANS — one ruled table, not four cards. Name left, videos and price on
    fixed tabular columns so the eye compares straight down. */
@@ -1195,14 +1248,18 @@
   margin-top: 14px;
 }
 /* After a checkout opens, the table gives way to one line until the payment
-   lands, so a slow webhook does not read as "pay again". Once the wait runs
-   out (is-stalled) the table returns under "Not confirmed yet". */
+   lands, so a slow webhook does not read as "pay again". The pack link goes
+   too: a second checkout during the wait could be a second payment. Once the
+   wait runs out (is-stalled) the plans stay folded behind "Choose a
+   different plan". */
 #yt-summarizer-sidebar #yt-sum-upgrade.is-confirming #yt-sum-upgrade-title,
 #yt-summarizer-sidebar #yt-sum-upgrade.is-confirming #yt-sum-upgrade-msg,
-#yt-summarizer-sidebar #yt-sum-upgrade.is-confirming:not(.is-stalled) .yt-sum-plans,
-#yt-summarizer-sidebar #yt-sum-upgrade.is-confirming:not(.is-stalled) .yt-sum-plans-error,
-#yt-summarizer-sidebar #yt-sum-upgrade.is-confirming:not(.is-stalled) .yt-sum-plans-note { display: none; }
-#yt-summarizer-sidebar .yt-sum-confirm {
+#yt-summarizer-sidebar #yt-sum-upgrade.is-confirming .yt-sum-plans-who,
+#yt-summarizer-sidebar #yt-sum-upgrade.is-confirming .yt-sum-plans,
+#yt-summarizer-sidebar #yt-sum-upgrade.is-confirming .yt-sum-pack,
+#yt-summarizer-sidebar #yt-sum-upgrade.is-confirming .yt-sum-plans-error,
+#yt-summarizer-sidebar #yt-sum-upgrade.is-confirming .yt-sum-plans-note { display: none !important; }
+#yt-summarizer-sidebar .yt-sum-confirm-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1214,6 +1271,22 @@
 }
 #yt-summarizer-sidebar .yt-sum-confirm .yt-sum-secondary { flex-shrink: 0; }
 #yt-summarizer-sidebar .yt-sum-confirm.is-stalled .yt-sum-pulse { display: none; }
+/* Said only once the wait has run out. */
+#yt-summarizer-sidebar .yt-sum-confirm:not(.is-stalled) .yt-sum-confirm-late { display: none !important; }
+#yt-summarizer-sidebar p.yt-sum-confirm-late {
+  margin: 10px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--yts-text-dim);
+}
+#yt-summarizer-sidebar #yt-sum-confirm-other {
+  display: block;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--yts-em-300);
+}
+#yt-summarizer-sidebar #yt-sum-confirm-other:hover,
+#yt-summarizer-sidebar #yt-sum-confirm-other:focus-visible { color: var(--yts-em-200); }
 #yt-summarizer-sidebar #yt-sum-plans-back { padding: 0; height: auto; }
 #yt-summarizer-sidebar #yt-sum-plans-back:hover:not(:disabled) { background: none; border-color: transparent; }
 
@@ -1228,6 +1301,15 @@
   color: var(--yts-text-muted);
 }
 #yt-summarizer-sidebar #yt-sum-signin-error { margin: 0 0 10px; }
+/* Where Google's window may be, and the work-account hint: grey help, never
+   red, since neither is a fault. */
+#yt-summarizer-sidebar .yt-sum-signin-hint {
+  margin: 0 0 12px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--yts-text-dim);
+}
+#yt-summarizer-sidebar #yt-sum-signin-error:not([hidden]) + #yt-sum-signin-admin { margin-top: -6px; }
 #yt-summarizer-sidebar #yt-sum-signin-back { padding: 0; height: auto; }
 #yt-summarizer-sidebar #yt-sum-signin-back:hover:not(:disabled) { background: none; border-color: transparent; }
 
@@ -1376,6 +1458,15 @@
   --yts-ai-edge: rgba(16, 163, 127, 0.45);
 }
 
+/* After a hand-over by clipboard the assistant opens empty; this says to
+   paste, and stays until the next click. */
+#yt-summarizer-sidebar .yt-sum-paste-hint {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--yts-text-muted);
+}
+
 #yt-summarizer-sidebar #yt-sum-actions {
   display: flex;
   align-items: center;
@@ -1477,6 +1568,12 @@
   fill: currentColor;
 }
 
+/* On the error screen it stands where Try again was, at that button's size. */
+#yt-summarizer-sidebar .yt-sum-error-save {
+  display: inline-flex;
+  width: auto;
+}
+
 /* ── Inline mount: sits inside YouTube's own right-hand column ─────────────── */
 #yt-summarizer-sidebar.yt-sum-inline {
   position: static;
@@ -1506,6 +1603,19 @@
 #yt-summarizer-sidebar.yt-sum-inline #yt-sum-body {
   overflow: visible;
   max-height: none;
+}
+
+/* Growing with its content put Open in, Copy and Download below a long
+   summary, off screen, where few ever found them. The footer rides the bottom
+   of the window instead while the panel runs past it, and settles in place at
+   the panel's end. Sticking to the window needs the panel not to be a scroll
+   box of its own: see overflow-x: clip under Overflow containment. */
+#yt-summarizer-sidebar.yt-sum-inline #yt-sum-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  border-radius: 0 0 calc(var(--yts-r-lg) - 1px) calc(var(--yts-r-lg) - 1px);
+  box-shadow: inset 0 1px 0 var(--yts-inset-hi), 0 -12px 20px -14px rgba(8, 6, 3, 0.7);
 }
 
 /* Inline collapse: the header stays in the column and reopens on click, so the
@@ -1588,8 +1698,11 @@
 #yt-summarizer-sidebar .yt-sum-clip { min-width: 0; }
 #yt-summarizer-sidebar .yt-sum-clip-head { min-width: 0; }
 
-/* Nothing inside the panel may push it wider than its column. */
-#yt-summarizer-sidebar,
+/* Nothing inside the panel may push it wider than its column. The panel
+   clips rather than hides: hidden also makes it a scroll box, and the inline
+   footer would then stick to the panel, which never scrolls, instead of to
+   the window. */
+#yt-summarizer-sidebar { overflow-x: clip; }
 #yt-summarizer-sidebar #yt-sum-body { overflow-x: hidden; }
 
 /* Floating mount owns a scroll region; inline grows with the page instead. */

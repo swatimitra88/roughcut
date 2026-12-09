@@ -13,6 +13,7 @@ const MAX_QUEUE = 300;
 export async function addToQueue(entry) {
   const k = await keys();
   const { [k.queue]: queue = {} } = await chrome.storage.local.get(k.queue);
+  const sec = Number(entry.durationSec);
 
   queue[entry.videoId] = {
     videoId: entry.videoId,
@@ -21,6 +22,9 @@ export async function addToQueue(entry) {
     thumbnail: entry.thumbnail,
     url: entry.url,
     collectionId: entry.collectionId || null,
+    // The panel knows the length when the video is saved; the popup has no
+    // player, and needs it to show a batch's price before anything is spent.
+    durationSec: Number.isFinite(sec) && sec > 0 ? Math.round(sec) : null,
     addedAt: Date.now(),
   };
 
@@ -41,8 +45,10 @@ export async function listQueue(collectionId) {
     .sort((a, b) => b.addedAt - a.addedAt);
 }
 
-export async function isQueued(videoId) {
-  const k = await keys();
+// `owner` as in removeFromQueue: a batch checks the list of the account that
+// started it, whoever is signed in now.
+export async function isQueued(videoId, owner) {
+  const k = await keys(owner);
   const { [k.queue]: queue = {} } = await chrome.storage.local.get(k.queue);
   return Boolean(queue[videoId]);
 }

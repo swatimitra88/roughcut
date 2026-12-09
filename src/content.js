@@ -5,7 +5,9 @@ import { PLANS, creditsFor, FREE_CREDITS, MAX_VIDEO_SECONDS } from './lib/api.js
 // chrome.identity, which a content script does not have, so the panel asks the
 // background (SIGN_IN) and only waits.
 import { signInConfigured } from './lib/auth.js';
-import { currentOwner, keyFor } from './lib/owner.js';
+import { currentOwner, keyFor, GUEST } from './lib/owner.js';
+// Shared with the popup, so a copy or download reads the same from either.
+import { fmtTime, coverageText, formatSummaryText, formatChaptersText, formatClipsText } from './lib/format.js';
 
 const SIDEBAR_ID = 'yt-summarizer-sidebar';
 
@@ -101,6 +103,7 @@ async function buildSidebar() {
           <span id="yt-sum-save-label">Save for later</span>
         </button>
         </div>
+        <p id="yt-sum-idle-note" class="yt-sum-idle-note" aria-live="polite" hidden></p>
         <p id="yt-sum-usage" class="yt-sum-foot-note"></p>
       </section>
 
@@ -120,6 +123,7 @@ async function buildSidebar() {
           <span class="yt-sum-pulse"></span>
           <span id="yt-sum-loading-label">Analyzing</span>
         </p>
+        <p id="yt-sum-loading-leave" class="yt-sum-loading-note" hidden>You can keep watching or leave; it'll be in your library.</p>
         <p id="yt-sum-loading-note" class="yt-sum-loading-note" hidden></p>
       </section>
 
@@ -136,6 +140,7 @@ async function buildSidebar() {
           <p class="yt-sum-panel-cta-text">No summary yet.</p>
           <button id="yt-sum-summary-from-tab" class="yt-sum-secondary">Summarize</button>
         </div>
+        <p id="yt-sum-coverage" class="yt-sum-coverage" hidden></p>
         <div class="yt-sum-block">
           <p class="yt-sum-label">Key takeaways</p>
           <ol id="yt-sum-takeaways-list"></ol>
@@ -180,7 +185,7 @@ async function buildSidebar() {
           <svg width="12" height="12" viewBox="0 0 14 14" fill="none">
             <path d="M2 7.5l3.2 3.2L12 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
-          <span>Saved to library<span id="yt-sum-saved-extra" hidden> · no credits used</span></span>
+          <span><button id="yt-sum-open-library" class="yt-sum-link" type="button" title="Open your library in a new tab">Saved to library</button><span id="yt-sum-saved-extra" hidden> · no credits used</span></span>
         </div>
       </section>
 
@@ -193,9 +198,17 @@ async function buildSidebar() {
               <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.6"/>
             </svg>
           </div>
-          <p class="yt-sum-state-title">Couldn't summarize</p>
+          <p id="yt-sum-error-title" class="yt-sum-state-title">Couldn't summarize</p>
           <p id="yt-sum-error-msg" class="yt-sum-state-sub"></p>
           <button id="yt-sum-retry" class="yt-sum-secondary">Try again</button>
+          <button id="yt-sum-error-save" class="yt-sum-secondary yt-sum-save yt-sum-error-save" type="button" hidden>
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4 2.5h8a.5.5 0 0 1 .5.5v10.2L8 10.8l-4.5 2.4V3a.5.5 0 0 1 .5-.5z"
+                    stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
+            </svg>
+            <span id="yt-sum-error-save-label">Save for later</span>
+          </button>
+          <p id="yt-sum-error-note" class="yt-sum-idle-note" aria-live="polite" hidden></p>
         </div>
       </section>
 
@@ -204,14 +217,20 @@ async function buildSidebar() {
         <div class="yt-sum-state">
           <p id="yt-sum-upgrade-title" class="yt-sum-state-title">No videos left</p>
           <p id="yt-sum-upgrade-msg" class="yt-sum-state-sub"></p>
+          <p id="yt-sum-plans-who" class="yt-sum-plans-who" hidden><span id="yt-sum-plans-email"></span> · <button id="yt-sum-not-you" class="yt-sum-link" type="button" title="Sign out of Roughcut">Not you?</button></p>
           <div id="yt-sum-confirm" class="yt-sum-confirm" hidden>
-            <p class="yt-sum-loading-text"><span class="yt-sum-pulse"></span><span id="yt-sum-confirm-label">Confirming payment…</span></p>
-            <button id="yt-sum-confirm-again" class="yt-sum-secondary" type="button">Check again</button>
+            <div class="yt-sum-confirm-row">
+              <p class="yt-sum-loading-text"><span class="yt-sum-pulse"></span><span id="yt-sum-confirm-label">Waiting for payment in the Dodo tab</span></p>
+              <button id="yt-sum-confirm-again" class="yt-sum-secondary" type="button">Check again</button>
+            </div>
+            <p class="yt-sum-confirm-late">Paid already? It can take a minute. Your receipt email is proof.</p>
+            <button id="yt-sum-confirm-other" class="yt-sum-link yt-sum-confirm-late" type="button">Choose a different plan</button>
           </div>
           <div id="yt-sum-plans" class="yt-sum-plans"></div>
           <p id="yt-sum-pack" class="yt-sum-pack" hidden></p>
-          <p id="yt-sum-plans-error" class="yt-sum-plans-error" hidden></p>
-          <p class="yt-sum-plans-note">Plans renew monthly · Cancel anytime · 1 credit per 30 min of video</p>
+          <p id="yt-sum-plans-error" class="yt-sum-plans-error" aria-live="polite" hidden></p>
+          <p class="yt-sum-plans-note">Prices include tax · Unused monthly credits don't carry over · Cancel anytime</p>
+          <p class="yt-sum-plans-note">1 credit per 30 min of video · Packs last a year</p>
           <p class="yt-sum-plans-note"><a href="https://rough-cut.in/terms" target="_blank" rel="noopener">Terms</a> · <a href="https://rough-cut.in/refunds" target="_blank" rel="noopener">Refunds</a> · Checkout by Dodo Payments</p>
           <div class="yt-sum-plans-foot">
             <button id="yt-sum-plans-back" class="yt-sum-ghost" type="button">Not now</button>
@@ -231,7 +250,9 @@ async function buildSidebar() {
           <p id="yt-sum-signin-title" class="yt-sum-state-title">Sign in to summarize</p>
           <p id="yt-sum-signin-msg" class="yt-sum-state-sub"></p>
           <p id="yt-sum-signin-wait" class="yt-sum-loading-text" hidden><span class="yt-sum-pulse"></span><span>Waiting for Google</span></p>
+          <p id="yt-sum-signin-slow" class="yt-sum-signin-hint" aria-live="polite" hidden>Can't see Google's window? It may be behind this one or on another screen. Close it and press Summarize again.</p>
           <p id="yt-sum-signin-error" class="yt-sum-plans-error" aria-live="polite" hidden></p>
+          <p id="yt-sum-signin-admin" class="yt-sum-signin-hint" hidden>Work or school account? Your admin may block new apps. Try a personal Google account.</p>
           <button id="yt-sum-signin-go" class="yt-sum-primary" type="button">Continue with Google</button>
           <p id="yt-sum-signin-privacy" class="yt-sum-plans-note">Roughcut gets only your email address and Google account ID.</p>
           <div class="yt-sum-plans-foot">
@@ -250,10 +271,10 @@ async function buildSidebar() {
         <button class="yt-sum-open-btn" data-ai="gemini">Gemini</button>
         <button class="yt-sum-open-btn" data-ai="chatgpt">ChatGPT</button>
       </div>
+      <p id="yt-sum-paste-hint" class="yt-sum-paste-hint" aria-live="polite" hidden></p>
       <div id="yt-sum-actions">
         <button id="yt-sum-copy" class="yt-sum-ghost">Copy</button>
-        <button id="yt-sum-export-txt" class="yt-sum-ghost">.txt</button>
-        <button id="yt-sum-export-md" class="yt-sum-ghost">.md</button>
+        <button id="yt-sum-download" class="yt-sum-ghost">Download</button>
       </div>
     </footer>
   `;
@@ -411,9 +432,13 @@ function attachEvents(sidebar) {
   sidebar.querySelector('#yt-sum-find-clips').addEventListener('click', () => runAnalysis('clips'));
   sidebar.querySelector('#yt-sum-summary-from-tab').addEventListener('click', () => runAnalysis('summary'));
   sidebar.querySelector('#yt-sum-retry').addEventListener('click', () => runAnalysis(lastFocus));
+  sidebar.querySelector('#yt-sum-error-save').addEventListener('click', toggleSaveForLater);
   sidebar.querySelector('#yt-sum-copy').addEventListener('click', copyCurrent);
-  sidebar.querySelector('#yt-sum-export-txt').addEventListener('click', () => exportSummary('txt'));
-  sidebar.querySelector('#yt-sum-export-md').addEventListener('click', () => exportSummary('md'));
+  sidebar.querySelector('#yt-sum-download').addEventListener('click', downloadAll);
+  sidebar.querySelector('#yt-sum-open-library').addEventListener('click', openLibrary);
+  // The paste hint answers the click that copied; any later click retires it.
+  // Capture runs before the button's own handler, which may set it again.
+  sidebar.addEventListener('click', () => setPasteHint(''), true);
   sidebar.querySelectorAll('.yt-sum-tab').forEach(tab => {
     tab.addEventListener('click', () => selectTab(tab.dataset.tab));
   });
@@ -427,12 +452,14 @@ function attachEvents(sidebar) {
     startConfirming();
     checkPayment();
   });
+  sidebar.querySelector('#yt-sum-confirm-other').addEventListener('click', stopConfirming);
+  sidebar.querySelector('#yt-sum-not-you').addEventListener('click', signOutHere);
   sidebar.querySelector('#yt-sum-nudge-go').addEventListener('click', () => showPlans());
   // A retry after a cancel or a failure carries on with what was clicked, but
   // only on the video it was clicked on.
   sidebar.querySelector('#yt-sum-signin-go').addEventListener('click', () => {
-    const focus = signInResume && signInResume.videoId === getVideoId() ? signInResume.focus : null;
-    startSignIn(focus, getVideoId(), { expired: signInExpired });
+    const keep = signInResume && signInResume.videoId === getVideoId() ? signInResume : null;
+    startSignIn(keep ? keep.focus : null, getVideoId(), { expired: signInExpired, priced: keep ? keep.priced : null });
   });
   // Google's window may still be open and can still finish; the cost line then
   // repaints, but nothing runs that was not asked for again.
@@ -451,7 +478,15 @@ async function followOwner() {
   if (!owner || owner === panelOwner) return;
   const first = panelOwner === null;
   panelOwner = owner;
+  // A checkout opened by the last account is not this one's to announce, and
+  // a press still waiting for its price is not this one's to carry on.
+  if (!first) {
+    payment = null;
+    dropPricePending();
+  }
   if (first || !document.getElementById(SIDEBAR_ID)) return;
+  // Every sign-in lands here, from this panel, the popup or another tab.
+  if (owner !== GUEST) flashSignedIn();
   const videoId = getVideoId();
   // A run in progress settles this itself when its answer lands.
   if (!videoId || analyzing.has(videoId)) return;
@@ -467,6 +502,7 @@ function showOwnersView() {
   lastVideoId = null;
   lastCoverage = null;
   hideNudge();
+  clearSavedNote();
   // A sign-in prompt stays: settleSignIn closes it and resumes what was asked.
   if (!signInOpen()) showState('idle');
   resetAnalysisPanels();
@@ -497,7 +533,7 @@ async function restoreFromLibrary() {
     if (saved.summary || lastChapters.length) renderChapters(lastChapters);
     if (saved.summary || lastClips.length) renderClips(lastClips);
     // The result was drawn above before this video was recorded as the one on
-    // screen, so the footer (Copy, .txt, .md, Open in) judged it empty and hid.
+    // screen, so the footer (Open in, Copy, Download) judged it empty and hid.
     paintFooter();
     if (!saved.summary && (saved.chapters?.length || saved.clips?.length)) {
       showState('result');
@@ -511,14 +547,31 @@ async function restoreFromLibrary() {
 // up front. During an ad the <video> element is the ad, so it is not trusted;
 // the server measures what it watched and settles the difference either way.
 function videoDuration() {
-  const player = document.querySelector('#movie_player');
-  if (player && player.classList.contains('ad-showing')) return null;
+  if (adShowing()) return null;
   const v = document.querySelector('#movie_player video') || document.querySelector('video');
   if (v && Number.isFinite(v.duration) && v.duration > 0) return Math.round(v.duration);
   const label = document.querySelector('.ytp-time-duration')?.textContent?.trim() || '';
   const parts = label.split(':').map(Number);
   if (parts.length < 2 || parts.some(n => !Number.isFinite(n))) return null;
   return parts.reduce((acc, n) => acc * 60 + n, 0) || null;
+}
+
+const adShowing = () => Boolean(document.querySelector('#movie_player')?.classList.contains('ad-showing'));
+
+// Paid for by this account, here or on another computer: reopening it is free.
+const ownsVideo = (a, videoId) =>
+  Boolean(a?.signedIn && videoId && Array.isArray(a.owned) && a.owned.includes(videoId));
+
+// The server measures each video itself. When it asked for more than the
+// length on screen came to (PRICE_CHANGED in runAnalysis), its price is kept
+// for that video, so the line shows it and the next press is made at it.
+let quoted = null;
+
+// What a press on this video costs, or null while there is no length to price.
+function priceFor(sec) {
+  if (sec === null) return null;
+  const n = creditsFor(sec);
+  return quoted && quoted.videoId === getVideoId() ? Math.max(n, quoted.n) : n;
 }
 
 // One unit everywhere: credits. A video costs one credit for every started 30
@@ -534,14 +587,6 @@ function clockLabel(sec) {
   return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
 }
 
-// 3h, 4h 17m: a rounded length for sentences, like the over-3-hours note.
-function lengthLabel(sec) {
-  // Rounded down, as YouTube's own clock reads: 2:26:40 is 2h 26m.
-  const m = Math.floor(sec / 60);
-  if (m < 60) return `${Math.max(1, m)}m`;
-  return `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ''}`;
-}
-
 async function paintCost() {
   const el = document.getElementById('yt-sum-usage');
   if (!el) return;
@@ -551,7 +596,7 @@ async function paintCost() {
   account = acct;
 
   const duration = videoDuration();
-  const n = creditsFor(duration);
+  const n = priceFor(duration);
   const num = (v) => {
     const s = document.createElement('span');
     s.className = 'yt-sum-n';
@@ -565,7 +610,7 @@ async function paintCost() {
   // A video this account already paid for, here or on another computer,
   // reopens for nothing, and its button says so instead of a price.
   const videoId = getVideoId();
-  const owned = Boolean(acct.signedIn && videoId && Array.isArray(acct.owned) && acct.owned.includes(videoId));
+  const owned = ownsVideo(acct, videoId);
   const tooLong = duration !== null && duration > MAX_VIDEO_SECONDS + 60;
   const btn = document.getElementById('yt-sum-btn');
   if (btn) {
@@ -577,14 +622,17 @@ async function paintCost() {
   // A receipt line: what this video costs on the left, what is left on the right.
   const cost = document.createElement('span');
   cost.className = 'yt-sum-usage-side';
-  cost.title = '1 credit for every 30 minutes of video, up to 3 hours';
+  // "5 free credits" otherwise reads as five videos, and Find clips as a
+  // second charge.
+  cost.title = 'Summary, chapters and clips together: 1 credit per 30 min of video, up to 3 hours. Saving for later is free.';
   // One inline run: the side is a flex row, which would trim the spaces
   // around a numeral sitting mid-phrase. No length yet (an ad is playing, or
-  // the player has not loaded): no price is promised.
+  // the player has not loaded): no price is promised, and the line says when
+  // one will show.
   const run = document.createElement('span');
   run.className = 'yt-sum-usage-run';
   if (owned) run.append('Already yours · no credits needed');
-  else if (duration === null) run.append('1 credit per 30 min');
+  else if (duration === null) run.append(adShowing() ? 'Price shows when the ad ends' : 'Price shows when the video loads');
   else run.append(clockLabel(duration), ' video · ', creditWord(n));
   cost.append(run);
 
@@ -608,9 +656,7 @@ async function paintCost() {
     }
   } else {
     const have = spendable(acct);
-    if (have === null) left.append(num('…'), ' credits left');
-    else if (have === 0) left.append('No credits left');
-    else left.append(num(have), ` credit${have === 1 ? '' : 's'} left`);
+    appendBalance(left, acct, have, num);
     // The offer appears next to the count only once it matters: the count is
     // low, or this video costs more than is left. Before that it would just
     // be noise on every video.
@@ -627,6 +673,138 @@ async function paintCost() {
   el.textContent = '';
   el.append(cost, left);
   paintCoverage();
+  settlePricePending(duration, n, owned);
+}
+
+// After a sign-in the line says whose credits these are for a moment, so
+// someone who picked the wrong account in Google's chooser sees it before
+// anything is spent.
+const SIGNED_IN_FLASH_MS = 3000;
+let signedInUntil = 0;
+function flashSignedIn() {
+  signedInUntil = Date.now() + SIGNED_IN_FLASH_MS;
+  paintCost();
+  setTimeout(paintCost, SIGNED_IN_FLASH_MS + 50);
+}
+
+// Coming back from paying is the most anxious moment, so the credits landing
+// are said once, in the line that shows the balance, rather than the number
+// quietly changing.
+const PAID_FLASH_MS = 6000;
+let paidFlash = { text: '', until: 0 };
+function flashPaid(added) {
+  paidFlash = { text: added > 0 ? `Payment received · ${creditWord(added)} added` : 'Payment received', until: Date.now() + PAID_FLASH_MS };
+  paintCost();
+  setTimeout(paintCost, PAID_FLASH_MS + 50);
+}
+
+function appendBalance(side, acct, have, num) {
+  const parts = have === null ? [num('…'), ' credits left']
+    : have === 0 ? ['No credits left']
+    : [num(have), ` credit${have === 1 ? '' : 's'} left`];
+  const paid = Date.now() < paidFlash.until;
+  if (!paid && !(Date.now() < signedInUntil && acct.email)) return side.append(...parts);
+  // An address can be wider than the column, so this run may wrap.
+  side.classList.add('is-who');
+  const run = document.createElement('span');
+  run.className = 'yt-sum-usage-run';
+  if (paid) run.append(paidFlash.text);
+  else run.append(`Signed in as ${acct.email} · `, ...(have === 0 ? ['no credits left'] : parts));
+  side.append(run);
+}
+
+// A press made while no price could be shown (an ad is playing, or the player
+// has not loaded the video) waits for the length instead of letting the server
+// charge for a number nobody saw. ask: a price was never seen before the
+// press, so even 1 credit waits for a second one.
+const PRICE_TICK_MS = 1000;
+const PRICE_GIVE_UP_TICKS = 15;
+let pricePending = null;
+
+function waitForPrice(focus, videoId, { ask = false } = {}) {
+  clearPricePending();
+  // owner: who pressed. A sign-out or another account signing in before the
+  // price shows makes the press nobody's to carry on.
+  const p = { videoId, focus, ask, quiet: 0, seen: null, timer: null, owner: currentOwner().catch(() => null) };
+  // durationchange and the ad watcher repaint the cost line, which settles
+  // this; the tick is the backstop for a player that announces neither, and
+  // gives up on one that never settles on a length (a live stream).
+  p.timer = setInterval(() => {
+    if (pricePending !== p) return;
+    if (adShowing()) {
+      p.quiet = 0;
+      p.seen = null;
+      return paintPriceWait();
+    }
+    if (++p.quiet >= PRICE_GIVE_UP_TICKS) {
+      clearPricePending();
+      return setIdleNote("Can't see this video's length yet. Reload the page and try again.");
+    }
+    if (videoDuration() !== null) return paintCost();
+    paintPriceWait();
+  }, PRICE_TICK_MS);
+  pricePending = p;
+  showState('idle');
+  paintPriceWait();
+  paintCost();
+}
+
+function paintPriceWait() {
+  setIdleNote(adShowing() ? 'Waiting for the ad to end to show the price.' : 'Waiting for the video to load to show the price.');
+}
+
+function clearPricePending() {
+  if (pricePending) clearInterval(pricePending.timer);
+  pricePending = null;
+}
+
+// A waiting press let go of, with the line that said it was waiting.
+function dropPricePending() {
+  if (!pricePending) return;
+  clearPricePending();
+  setIdleNote('');
+}
+
+// Only the smallest price carries on by itself; anything more is shown and
+// waits for a press made with it on screen.
+async function settlePricePending(duration, n, owned) {
+  const p = pricePending;
+  if (!p || !steadyLength(p, duration)) return;
+  clearPricePending();
+  const [pressedBy, now] = await Promise.all([p.owner, currentOwner().catch(() => null)]);
+  if (p.videoId !== getVideoId() || !pressedBy || pressedBy !== now) return setIdleNote('');
+  if (owned || (n === 1 && !p.ask)) return runAnalysis(p.focus);
+  askSecondPress(p.focus, n);
+}
+
+// YouTube plays the ad and the video in one player, which can go on reporting
+// the ad's length for a moment after the ad ends. So a waiting press goes on
+// only once two readings most of a second apart agree, with no ad between
+// them. A wrong length that still gets through is refused by the server
+// rather than charged (PRICE_CHANGED in runAnalysis).
+const PRICE_STEADY_MS = 800;
+function steadyLength(p, sec) {
+  if (sec === null) {
+    p.seen = null;
+    return false;
+  }
+  const now = Date.now();
+  if (p.seen?.sec === sec) return now - p.seen.at >= PRICE_STEADY_MS;
+  p.seen = { sec, at: now };
+  return false;
+}
+
+function askSecondPress(focus, n) {
+  showState('idle');
+  setIdleNote(`Press ${focus === 'clips' ? 'Find clips' : 'Summarize'} again to use ${creditWord(n)}.`);
+}
+
+function setIdleNote(text) {
+  savedNoteOn = false;
+  const el = document.getElementById('yt-sum-idle-note');
+  if (!el) return;
+  el.textContent = text;
+  el.hidden = !text;
 }
 
 // The most one video can draw on. The server charges a video wholly to free
@@ -649,6 +827,13 @@ const isLow = (a) => {
 function canAfford(a, n) {
   const paidOk = Boolean(a?.linked) && typeof a.paid === 'number' && a.paid >= n;
   return (a?.free || 0) >= n || paidOk;
+}
+
+// Short on both sides, though the two together would cover the video.
+function splitShort(a, n) {
+  const free = a?.free || 0;
+  const paid = a?.linked && typeof a.paid === 'number' ? a.paid : 0;
+  return free > 0 && paid > 0 && free < n && paid < n && free + paid >= n;
 }
 
 async function showPlans() {
@@ -674,7 +859,10 @@ let paywall = { kind: null, needed: 1, key: '' };
 const accountKey = (a) => JSON.stringify([a?.free, a?.linked, a?.paid, a?.status, a?.signedIn]);
 
 function applyAccount(acct) {
-  paintCost();
+  // Worked out before the repaint, so the line it draws already says so.
+  const added = acct ? paymentAdded(acct) : null;
+  if (added !== null) flashPaid(added);
+  else paintCost();
   if (!acct) return;
   // A sign-out is final the moment it is stored, so the gate in runAnalysis
   // hears of it at once. A sign-in is believed only from GET_ACCOUNT, which
@@ -691,7 +879,16 @@ function applyAccount(acct) {
   const waiting = confirmTimer !== null || Boolean(wall?.classList.contains('is-stalled'));
   const failed = !settled && waiting && acct.checkout === 'failed';
   if (settled || failed) stopConfirming();
+  // A wait that settled although the balance before it was never known: the
+  // payment is still said, without a number.
+  if (settled && waiting && payment && payment.before === null) {
+    payment = null;
+    flashPaid(0);
+  }
   if (!wall || wall.hidden) return;
+  // Back to this video's own panel with its price showing, ready for the
+  // press the payment was for. It is not pressed for them: that would spend
+  // credits nobody asked to spend just now.
   if (settled) return showState(viewState);
   if (failed) return showPaymentFailed(acct);
   // Still short, but the account moved (a new subscriber whose credits have
@@ -702,16 +899,50 @@ function applyAccount(acct) {
   }
 }
 
+// A checkout this panel opened, with the paid balance read once its tab was
+// open (a sign-in on the way there can change it), so what the payment adds
+// can be named when it lands. Kept for the half hour a checkout stays
+// reusable, past a "Not now" or a move to another video. Free credits are
+// left out, so a monthly reset is never taken for a payment.
+const PAYMENT_WATCH_MS = 30 * 60 * 1000;
+let payment = null;
+const paidBalance = (a) => (!a?.linked ? 0 : typeof a.paid === 'number' ? a.paid : null);
+
+async function watchPayment() {
+  let a = null;
+  try { a = await chrome.runtime.sendMessage({ type: 'GET_ACCOUNT' }); } catch { /* counted as unknown */ }
+  payment = { before: a ? paidBalance(a) : null, until: Date.now() + PAYMENT_WATCH_MS };
+}
+
+// The credits a watched checkout added, once they show; null until then.
+function paymentAdded(acct) {
+  const p = payment;
+  if (!p) return null;
+  if (Date.now() > p.until || acct.signedIn === false) {
+    payment = null;
+    return null;
+  }
+  const now = paidBalance(acct);
+  if (now === null || p.before === null || now <= p.before) return null;
+  payment = null;
+  return now - p.before;
+}
+
 // A payment lands by webhook some seconds after checkout, and the visibility
 // refresh above is throttled and never fires if checkout opened in another
-// window. So after a plan or Manage opens, the paywall polls for it.
+// window. So after a plan opens, the paywall polls for it.
 // 12 a minute: the edge allows 30 per network, and a second tab or the popup
 // confirming at the same time must not push either into "Too many requests".
+// Ten minutes of this tab in view, because a bank's one-time code or 3-D
+// Secure often takes more than two, and coming back to "Not confirmed yet"
+// reads as a failed payment.
 const CONFIRM_EVERY_MS = 5000;
-const CONFIRM_FOR_MS = 120000;
+const CONFIRM_FOR_MS = 10 * 60 * 1000;
 let confirmTimer = null;
 let confirmUntil = 0;
 let confirmChecking = false;
+// When this tab was last hidden: time away is added back to the deadline.
+let hiddenSince = 0;
 
 function setConfirming(on) {
   const wall = document.getElementById('yt-sum-upgrade');
@@ -724,34 +955,42 @@ function setConfirming(on) {
 function startConfirming() {
   setConfirming(true);
   document.getElementById('yt-sum-confirm')?.classList.remove('is-stalled');
-  setText('yt-sum-confirm-label', 'Confirming payment…');
+  setText('yt-sum-confirm-label', 'Waiting for payment in the Dodo tab');
   confirmUntil = Date.now() + CONFIRM_FOR_MS;
   clearInterval(confirmTimer);
   confirmTimer = setInterval(checkPayment, CONFIRM_EVERY_MS);
 }
 
+// Also what "Choose a different plan" does: the plans come back as they were.
 function stopConfirming() {
   clearInterval(confirmTimer);
   confirmTimer = null;
   setConfirming(false);
 }
 
-// Past the deadline "Check again" stays, and the plans come back under it: a
-// checkout that was closed unpaid must not leave the user with no way on.
+// Past the deadline "Check again" stays, and the plans stay folded behind
+// "Choose a different plan": spread out again under "Not confirmed yet" they
+// read as "your payment failed, pay again" to someone whose bank was slow.
+function stallConfirming() {
+  clearInterval(confirmTimer);
+  confirmTimer = null;
+  document.getElementById('yt-sum-confirm')?.classList.add('is-stalled');
+  document.getElementById('yt-sum-upgrade')?.classList.add('is-stalled');
+  setText('yt-sum-confirm-label', 'Not confirmed yet');
+}
+
 async function checkPayment() {
   // The paywall is gone: whatever this was watching for is no longer on
   // screen, and the account is re-read on the next open anyway.
   const wall = document.getElementById('yt-sum-upgrade');
   if (!wall || wall.hidden) return stopConfirming();
-  if (!chrome.runtime?.id || Date.now() > confirmUntil) {
-    clearInterval(confirmTimer);
-    confirmTimer = null;
-    document.getElementById('yt-sum-confirm')?.classList.add('is-stalled');
-    document.getElementById('yt-sum-upgrade')?.classList.add('is-stalled');
-    setText('yt-sum-confirm-label', 'Not confirmed yet');
-    return;
-  }
-  if (confirmChecking) return;
+  if (!chrome.runtime?.id) return stallConfirming();
+  // Nothing here is seen while they pay in Dodo's tab, and coming back to this
+  // one checks at once (see the visibility listener). Only time spent on this
+  // tab counts toward the deadline, so a long bank check never comes back to
+  // "Not confirmed yet" before a single look.
+  if (document.hidden || confirmChecking) return;
+  if (Date.now() > confirmUntil) return stallConfirming();
   confirmChecking = true;
   try {
     const acct = await chrome.runtime.sendMessage({ type: 'REFRESH_ACCOUNT' });
@@ -771,24 +1010,33 @@ async function runAnalysis(focus = 'summary') {
   if (meta.videoId && analyzing.has(meta.videoId)) return;
   lastFocus = focus;
   if (!meta.videoId) return showError('NO_VIDEO');
+  // The price this press was made at: null when none was on screen.
+  const sec = videoDuration();
+  const priced = priceFor(sec);
+  const owned = ownsVideo(account, meta.videoId);
   // The one gate every Summarize, Find clips, Find chapters and Try again
   // passes. It reads the cached account because nothing may be awaited before
   // setBusy below: that is what stops a double click starting two runs. The
   // server is the real gate; this only spares a signed-out click the trip.
-  if (account && !account.signedIn) return startSignIn(focus, meta.videoId);
+  if (account && !account.signedIn) return startSignIn(focus, meta.videoId, { priced });
+  if (priced === null && !owned) return waitForPrice(focus, meta.videoId);
+  clearPricePending();
+  setIdleNote('');
 
-  setText('yt-sum-loading-label',
-    focus === 'clips' ? 'Finding clips' : focus === 'chapters' ? 'Mapping chapters' : 'Reading the video');
+  setText('yt-sum-loading-label', loadingLabel(focus, sec, owned));
+  const leave = document.getElementById('yt-sum-loading-leave');
+  if (leave) leave.hidden = owned;
   hideNudge();
   paintLoadingNote();
   showState('loading');
   setBusy(meta.videoId, true);
 
-  // Long videos take most of a minute; past that a quiet skeleton reads as a
-  // hang, so the label says what is happening.
+  // Past 40 seconds a quiet skeleton reads as a hang, so the label says what
+  // is happening. Opening a summary already paid for is quick and is not
+  // "reading" anything.
   let joining = false;
-  const stall = setTimeout(() => {
-    if (!joining && getVideoId() === meta.videoId) setText('yt-sum-loading-label', 'Still reading. Long videos take a minute or two.');
+  const stall = owned ? null : setTimeout(() => {
+    if (!joining && getVideoId() === meta.videoId) setText('yt-sum-loading-label', `Still reading · ${waitLabel(sec, 'some videos take a few minutes')}`);
   }, 40000);
 
   try {
@@ -805,12 +1053,15 @@ async function runAnalysis(focus = 'summary') {
         type: 'ANALYZE',
         videoId: meta.videoId,
         durationSec: videoDuration(),
+        // The most this press agreed to: the server refuses rather than
+        // charge more. A video this account owns showed no price.
+        priced: owned ? null : priced,
         hotspots: await collectHotspots(),
         entry: meta,
       });
       if (res?.error !== 'IN_PROGRESS' || attempt >= 1 || getVideoId() !== meta.videoId) break;
       joining = true;
-      setText('yt-sum-loading-label', 'Already started elsewhere — waiting for it');
+      setText('yt-sum-loading-label', 'Already started elsewhere. Waiting for it.');
     }
 
     // A refused sign-in drops the session itself, which also reads as a change
@@ -831,7 +1082,15 @@ async function runAnalysis(focus = 'summary') {
       // below must release this video before the sign-in resumes it, or the
       // resumed run meets its own guard above and does nothing.
       if (SIGNIN_ERRORS.has(res.error)) {
-        return startSignIn(focus, meta.videoId, { expired: res.error === 'AUTH_EXPIRED' || Boolean(res.authExpired) });
+        return startSignIn(focus, meta.videoId, { expired: res.error === 'AUTH_EXPIRED' || Boolean(res.authExpired), priced });
+      }
+      // The server measured more than the length on screen came to (a
+      // player still reporting an ad's length, say). Nothing was charged:
+      // its price is shown and waits for a press made with it on screen.
+      if (res.error === 'PRICE_CHANGED' && res.needed > 0) {
+        quoted = { videoId: meta.videoId, n: res.needed };
+        paintCost();
+        return askSecondPress(focus, res.needed);
       }
       if (PAYWALL_ERRORS.has(res.error)) return showPaywall(res);
       return showError(res);
@@ -869,6 +1128,19 @@ async function runAnalysis(focus = 'summary') {
   }
 }
 
+// What the wait is, said with the length the panel already knows. A video
+// this account owns opens the copy it paid for, so nothing is "read".
+function loadingLabel(focus, sec, owned) {
+  if (owned) return 'Opening your summary';
+  const doing = focus === 'clips' ? 'Finding clips' : focus === 'chapters' ? 'Mapping chapters' : 'Reading the video';
+  return sec === null ? doing : `${doing} · ${waitLabel(sec, 'usually under a minute')}`;
+}
+
+// Over 30 minutes a video is read in parts, and a 3-hour one takes about 4½.
+function waitLabel(sec, short) {
+  return sec !== null && creditsFor(sec) > 1 ? 'long videos take up to 5 minutes' : short;
+}
+
 // The wait for a result is the one moment the user is already looking at the
 // panel with nothing to do, so the heads-up about the last free video goes here.
 async function paintLoadingNote() {
@@ -881,7 +1153,7 @@ async function paintLoadingNote() {
   // Reopening a video this account already paid for spends nothing.
   const id = getVideoId();
   if (id && Array.isArray(a.owned) && a.owned.includes(id)) return;
-  const n = creditsFor(videoDuration());
+  const n = priceFor(videoDuration()) ?? 1;
   if (spendable(a) !== n) return;
   note.textContent = n === 1 ? 'Using your last credit' : `Using your last ${n} credits`;
   note.hidden = false;
@@ -946,6 +1218,9 @@ function showPaywall(res) {
   const a = res.account || {};
   const needed = res.needed || creditsFor(videoDuration());
   stopConfirming();
+  // Opened while a press waited for the price: the plans stay up when the
+  // ad ends rather than giving way to that press.
+  dropPricePending();
   paywall = { kind: res.error, needed, key: accountKey(a) };
   // Someone with some credits, but fewer than this video needs, is not "out":
   // they are told the price, what they have, and both ways forward.
@@ -969,7 +1244,12 @@ function showPaywall(res) {
   } else if (res.error === 'NO_CREDITS') {
     const renews = a.status === 'active' ? shortDate(a.renewsAt) : null;
     const have = spendable(a) || 0;
-    if (have) {
+    if (splitShort(a, needed)) {
+      // The balance line adds the two together, so "needs 3 and you have 4"
+      // would read as a billing bug. The server takes one video from one side.
+      title = 'Not enough credits';
+      msg = `This video needs ${creditWord(needed)}. One video is paid from your free credits (${a.free}) or your paid credits (${a.paid}), not both.`;
+    } else if (have) {
       title = 'Not enough credits';
       msg = shortBy(have);
     } else {
@@ -1003,7 +1283,11 @@ function showPaywall(res) {
 let account = null;
 // True while Google's window is open for this panel.
 let signInWait = false;
-// What was clicked, { videoId, focus }, so it runs once the person is signed in.
+// True once that wait has gone on long enough to suggest where the window is.
+let signInSlow = false;
+const SIGNIN_SLOW_MS = 8000;
+// What was clicked, { videoId, focus, priced }, so it can carry on once the
+// person is signed in. priced: the credits on screen at the press, or null.
 let signInResume = null;
 let signInExpired = false;
 
@@ -1019,24 +1303,29 @@ function signInOpen() {
 }
 
 // One click: Summarize opens Google, and the summary runs when it closes.
-async function startSignIn(focus, videoId, { expired = false } = {}) {
+async function startSignIn(focus, videoId, { expired = false, priced = null } = {}) {
   // One Google window at a time; the background shares it between callers too.
   // A later call joins the open one: it brings the waiting prompt back (a run
   // refused mid-wait would otherwise leave its skeleton up) and, if it carries
   // an action, that becomes what runs afterwards.
   if (signInWait) {
-    if (focus && videoId) signInResume = { videoId, focus };
+    if (focus && videoId) signInResume = { videoId, focus, priced };
     showState('signin');
     return;
   }
-  signInResume = focus && videoId ? { videoId, focus } : null;
+  signInResume = focus && videoId ? { videoId, focus, priced } : null;
   // The account check on page load can be what found the refused session, so
   // the cached account says so even when no run was refused.
   signInExpired = expired || Boolean(account && (account.authExpired || account.renewHint));
   if (!canSignIn()) return showSignIn('unavailable');
   signInWait = true;
+  signInSlow = false;
   showSignIn('waiting');
   setBusy();
+  // Google's window can open behind the browser or on another screen, and an
+  // extension can neither bring it forward nor close it, so after a while the
+  // prompt says where to look.
+  const slow = setTimeout(() => { signInSlow = true; paintSignInSlow(); }, SIGNIN_SLOW_MS);
   let res;
   try {
     res = await chrome.runtime.sendMessage({ type: 'SIGN_IN' });
@@ -1045,7 +1334,10 @@ async function startSignIn(focus, videoId, { expired = false } = {}) {
     // drops the reply. The account read below says whether it got that far.
     res = { error: 'SIGNIN_FAILED' };
   }
+  clearTimeout(slow);
   signInWait = false;
+  signInSlow = false;
+  paintSignInSlow();
   // An update mid-sign-in orphans this copy; the panel is the fresh copy's.
   if (!chrome.runtime?.id) return;
   // Read before anything resumes: the gate in runAnalysis trusts this cache,
@@ -1066,12 +1358,20 @@ async function startSignIn(focus, videoId, { expired = false } = {}) {
 
 // Only what the prompt on screen still offers, and only on the video it was
 // clicked on: after a navigation, the new video is never charged unasked.
+// It carries on by itself only where nothing can surprise anyone: a video this
+// account already owns, or one whose price of 1 credit was on screen at the
+// press. Anything else comes back with its price and waits for a second press,
+// since the first one may have been made before any number was seen.
 function resumeAfterSignIn() {
   const want = signInResume;
   signInResume = null;
   if (!signInOpen()) return;
-  if (want && want.videoId === getVideoId()) return runAnalysis(want.focus);
   showState(viewState);
+  if (!want || want.videoId !== getVideoId()) return;
+  const n = priceFor(videoDuration());
+  if (ownsVideo(account, want.videoId) || (want.priced === 1 && n === 1)) return runAnalysis(want.focus);
+  if (n === null) return waitForPrice(want.focus, want.videoId, { ask: true });
+  askSecondPress(want.focus, n);
 }
 
 // Sign-in finished somewhere else (the popup, another tab) while this prompt
@@ -1094,9 +1394,10 @@ function showSignIn(mode, code = '') {
   const off = mode === 'unavailable';
   setText('yt-sum-signin-title', off ? "Sign-in isn't set up"
     : signInExpired ? 'Your sign-in expired' : 'Sign in to summarize');
+  // "5 free credits" otherwise reads as five videos.
   setText('yt-sum-signin-msg', off
     ? "This version can't sign in, so it can't summarize. Saved summaries still open."
-    : `Free credits need a Google account: ${FREE_CREDITS} a month, on any computer.`);
+    : `Free credits need a Google account: ${FREE_CREDITS} a month, on any computer. 1 credit covers up to 30 minutes of video, with summary, chapters and clips together.`);
   const wait = document.getElementById('yt-sum-signin-wait');
   if (wait) wait.hidden = mode !== 'waiting';
   // Red is for a real failure. Closing Google's window is a choice.
@@ -1107,11 +1408,25 @@ function showSignIn(mode, code = '') {
     line.classList.toggle('is-neutral', mode === 'cancelled');
     line.hidden = !said;
   }
+  // A work or school account's admin can block new apps, and Google's block
+  // page closes like a cancel, so retrying the same account never works. Grey,
+  // because closing the window on purpose is not a fault either.
+  const admin = document.getElementById('yt-sum-signin-admin');
+  if (admin) admin.hidden = !(mode === 'cancelled' || (mode === 'failed' && ADMIN_BLOCKABLE.has(code)));
+  paintSignInSlow();
   const go = document.getElementById('yt-sum-signin-go');
   if (go) go.hidden = off || mode === 'waiting';
   const privacy = document.getElementById('yt-sum-signin-privacy');
   if (privacy) privacy.hidden = off;
   showState('signin');
+}
+
+// Google's own refusals; a dropped connection or a server fault is not one.
+const ADMIN_BLOCKABLE = new Set(['SIGNIN_FAILED', 'SIGNIN_REFUSED']);
+
+function paintSignInSlow() {
+  const el = document.getElementById('yt-sum-signin-slow');
+  if (el) el.hidden = !(signInWait && signInSlow);
 }
 
 // The checkout was refused or abandoned. The plans come straight back so a
@@ -1134,6 +1449,7 @@ function renderPlans(acct) {
   wrap.textContent = '';
   if (packWrap) { packWrap.textContent = ''; packWrap.hidden = true; }
   if (err) err.hidden = true;
+  paintPlansWho(acct);
   const subscribed = acct.linked && ['active', 'on_hold', 'past_due'].includes(acct.status);
   const current = subscribed ? PLANS.find(p => p.id === acct.plan && p.per !== 'once') : null;
   // As other subscriptions do: a subscriber in good standing sees their own
@@ -1179,7 +1495,9 @@ function renderPlans(acct) {
     manage.className = 'yt-sum-secondary yt-sum-manage';
     const broken = acct.status === 'past_due' || acct.status === 'on_hold';
     manage.textContent = broken ? 'Fix payment' : 'Manage plan';
-    manage.addEventListener('click', () => buy(manage, { type: 'OPEN_PORTAL' }));
+    // Manage plan is for invoices or cancelling, so nothing is waited for.
+    // Fixing a declined card is a payment, and its credits are watched for.
+    manage.addEventListener('click', () => buy(manage, { type: 'OPEN_PORTAL' }, { wait: broken }));
     wrap.appendChild(manage);
   }
 
@@ -1199,22 +1517,66 @@ function renderPlans(acct) {
   }
 }
 
-async function buy(btn, message) {
+// Credits and plans go to the Google account signed in to Roughcut, not to the
+// email typed at Dodo, so the plans say whose they are before anyone pays.
+// "Not you?" signs out; switching straight to another account comes later.
+function paintPlansWho(acct) {
+  const who = document.getElementById('yt-sum-plans-who');
+  if (!who) return;
+  const email = acct?.signedIn ? acct.email || (account?.signedIn && account.email) : null;
+  setText('yt-sum-plans-email', email ? `For ${email}` : '');
+  who.hidden = !email;
+}
+
+async function signOutHere() {
+  try { await chrome.runtime.sendMessage({ type: 'SIGN_OUT' }); } catch { return; }
+  // The stored change brings this account's view down (see followOwner); the
+  // note says what happened and what to do next.
+  setIdleNote('Signed out. Sign in with your own Google account.');
+}
+
+// Closing Google's window is a choice, not a fault, and a checkout still open
+// is a way on, not a failure: neither is said in red.
+const NEUTRAL_PLAN_ERRORS = new Set(['SIGNIN_CANCELLED', 'CHECKOUT_OPEN']);
+
+function sayUnderPlans(text, neutral) {
   const err = document.getElementById('yt-sum-plans-error');
+  if (!err) return;
+  err.textContent = text;
+  err.classList.toggle('is-neutral', neutral);
+  err.hidden = false;
+}
+
+// A first purchase holds one checkout open for a quarter of an hour (see
+// handleCheckout on the server), which names it and when the hold ends.
+// Clicking that same plan reopens it at once; another plan waits until then.
+function checkoutOpenText(res) {
+  const p = PLANS.find(x => x.id === res.plan);
+  if (!p) return ERROR_TEXT.CHECKOUT_OPEN;
+  const once = p.per === 'once';
+  const d = res.retryAt ? new Date(res.retryAt) : null;
+  const at = d && !Number.isNaN(d.getTime()) ? d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
+  return `Your ${once ? `${p.price} pack` : p.name} checkout is still open. Click ${once ? `the ${p.price} link` : p.name} to reopen it, or choose another plan ${at ? `after ${at}` : 'in 15 minutes'}.`;
+}
+
+// wait: whether this opens a payment to watch for. Manage plan does not.
+async function buy(btn, message, { wait = true } = {}) {
   btn.disabled = true;
   btn.classList.add('is-opening');
   try {
     const res = await chrome.runtime.sendMessage(message);
     if (res?.error) {
-      if (err) {
-        err.textContent = humanError(res.error);
-        // Closing Google's window is a choice, not a fault.
-        err.classList.toggle('is-neutral', res.error === 'SIGNIN_CANCELLED');
-        err.hidden = false;
-      }
-    } else {
-      startConfirming();
+      sayUnderPlans(res.error === 'CHECKOUT_OPEN' ? checkoutOpenText(res) : humanError(res.error), NEUTRAL_PLAN_ERRORS.has(res.error));
+      return;
     }
+    // A plan clicked by someone the server knows is already subscribed lands
+    // on the account page too, where nothing is being bought.
+    if (!wait || (res?.portal && message.type === 'CHECKOUT')) {
+      sayUnderPlans('Your Dodo account page opened in a new tab.', true);
+      return;
+    }
+    startConfirming();
+    watchPayment();
   } finally {
     btn.disabled = false;
     btn.classList.remove('is-opening');
@@ -1231,18 +1593,24 @@ const ERROR_TEXT = {
   RATE_LIMITED: 'Too many requests. Wait a minute.',
   BILLING_UNAVAILABLE: 'Checkout is down. Try again shortly.',
   NETWORK: 'No connection. Check your internet.',
+  // The browser is online, so it is Roughcut's server that did not answer.
+  SERVER_DOWN: "Roughcut isn't answering right now. Try again in a few minutes.",
   UPSTREAM_FAILED: 'No response. Try again.',
-  // These four are remembered by the server for six hours, so "try again"
-  // right away would only repeat the same message.
-  TRUNCATED_RESPONSE: "Couldn't read this video. Try again in a few hours.",
-  BAD_SHAPE: "Couldn't read this video. Try again in a few hours.",
-  BAD_JSON: "Couldn't read this video. Try again in a few hours.",
-  MODEL_DECLINED: 'The AI declined this video. Try in a few hours.',
+  // The server remembers these five for six hours (see REMEMBERED_ERRORS), so
+  // the message neither blames the video's owner nor promises a retry.
+  TRUNCATED_RESPONSE: "Roughcut couldn't make a summary of this video.",
+  BAD_SHAPE: "Roughcut couldn't make a summary of this video.",
+  BAD_JSON: "Roughcut couldn't make a summary of this video.",
+  MODEL_DECLINED: "Roughcut couldn't make a summary of this video.",
+  EMPTY_RESPONSE: "Roughcut couldn't make a summary of this video.",
+  // Google can't open it for our server: private, members-only, removed.
+  VIDEO_UNAVAILABLE: "Roughcut can't open this video. Private and members-only videos can't be read.",
+  // showError says when it lifts; this is only the fallback for other callers.
+  DAILY_LIMIT: "Roughcut has reached today's free limit.",
   TOO_MANY_VIDEOS: 'Up to 12 videos at once.',
   IN_PROGRESS: 'Already running. Try again shortly.',
   CAPACITY: 'Busy right now. Try again shortly.',
   NEED_TWO_VIDEOS: 'Select two summarized videos.',
-  EMPTY_RESPONSE: "Couldn't read this video. Try again in a few hours.",
   NO_VIDEO: "Can't find the video. Reload the page.",
   SIGNIN_REQUIRED: 'Sign in with Google to summarize.',
   AUTH_REQUIRED: 'Sign in with Google to continue.',
@@ -1258,6 +1626,9 @@ const ERROR_TEXT = {
 
 function humanError(err) {
   const raw = typeof err === 'string' ? err : err?.error || err?.message || '';
+  // "No connection" while YouTube plays fine sends people to restart their
+  // Wi-Fi. A 5xx with no code of ours is Cloudflare answering for the server.
+  if ((raw === 'NETWORK' && navigator.onLine !== false) || /^SERVICE_5\d\d$/.test(raw)) return ERROR_TEXT.SERVER_DOWN;
   if (ERROR_TEXT[raw]) return ERROR_TEXT[raw];
   // Anything unmapped — a new server code, or a browser message like "Could
   // not establish connection" — reads the same to the person looking at it.
@@ -1284,33 +1655,72 @@ function showState(state) {
   paintFooter();
 }
 
+// A retry only repeats these: the server remembers the first five for six
+// hours (FAIL_TTL), the day's limit lifts only at its reset, and a video Google
+// cannot open stays closed. Try again is hidden for them; where trying later
+// can work, Save for later takes its place.
+const REMEMBERED_ERRORS = new Set(['TRUNCATED_RESPONSE', 'BAD_SHAPE', 'BAD_JSON', 'EMPTY_RESPONSE', 'MODEL_DECLINED']);
+const LATER_ERRORS = new Set([...REMEMBERED_ERRORS, 'DAILY_LIMIT']);
+const NO_RETRY_ERRORS = new Set([...LATER_ERRORS, 'VIDEO_UNAVAILABLE']);
+
+// Named for what was pressed: Find clips failing is not "Couldn't summarize".
+const ERROR_TITLES = { summary: "Couldn't summarize", clips: "Couldn't find clips", chapters: "Couldn't find chapters" };
+
 // Takes a server reply or a plain message. A failure after the charge can
-// still count the video, so "Not counted" is said only when charged: 0.
+// still count the video, so "No credits used." is said only when charged: 0.
 function showError(err) {
+  const code = String((typeof err === 'string' ? err : err?.error) || '');
   // A sign-in problem stops before anything could be counted, so saying so
   // would answer a question nobody asked.
-  const signIn = /^(SIGNIN_|AUTH_)/.test(String(err?.error || ''));
-  const kept = err && typeof err === 'object' && err.charged === 0 && !signIn ? ' Not counted.' : '';
-  setText('yt-sum-error-msg', humanError(err) + kept);
+  const signIn = /^(SIGNIN_|AUTH_)/.test(code);
+  const kept = err && typeof err === 'object' && err.charged === 0 && !signIn ? ' No credits used.' : '';
+  setText('yt-sum-error-title', ERROR_TITLES[lastFocus] || ERROR_TITLES.summary);
+  setText('yt-sum-error-msg', (code === 'DAILY_LIMIT' ? dailyLimitText(err) : humanError(err)) + kept);
+  const retry = document.getElementById('yt-sum-retry');
+  if (retry) retry.hidden = NO_RETRY_ERRORS.has(code);
+  const save = document.getElementById('yt-sum-error-save');
+  if (save) save.hidden = !LATER_ERRORS.has(code);
+  const note = document.getElementById('yt-sum-error-note');
+  if (note) note.hidden = true;
+  refreshSaveState();
   showState('error');
 }
 
-// Past three hours only the start is read. Said where the summary is, so it is
-// never mistaken for an account of the whole video. A saved result can open
-// before the player knows the length, so this runs again from paintCost,
-// which every change of length triggers.
+// The day's allowance is Roughcut's own spending cap, not a busy moment, and
+// it lifts at midnight UTC: said as a time in the person's own day. Customers
+// draw on a separate allowance, so their message does not say "free".
+function dailyLimitText(err) {
+  const d = err?.resetsAt ? new Date(err.resetsAt) : null;
+  const ok = d && !Number.isNaN(d.getTime());
+  const time = ok ? d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
+  const when = !ok ? 'tomorrow'
+    : d.toDateString() === new Date().toDateString() ? `at ${time}` : `tomorrow at ${time}`;
+  return err?.pool === 'paid'
+    ? `Roughcut has reached today's limit. Summaries work again ${when}.`
+    : `Roughcut has reached today's free limit. Free summaries work again ${when}.`;
+}
+
+// Past three hours only the start is read: "First 3h of 4h 17m". Said above
+// the takeaways and as the first line of whatever is copied, downloaded or
+// handed to an AI, so neither the reader nor whoever gets a copy takes it for
+// the whole video. '' when the read covered it all.
 let lastCoverage = null;
-function paintCoverage() {
+function coverageLabel() {
   const c = lastCoverage;
-  if (!c || c.videoId !== getVideoId()) return;
-  // A read that stopped at the three-hour mark means the video went on past
-  // it, so the note does not wait for the player: during an ad it reports the
-  // ad's length, not the video's.
-  const len = videoDuration();
-  const atCap = Boolean(c.coveredSec) && c.coveredSec >= MAX_VIDEO_SECONDS - 60;
-  const partial = len ? Boolean(c.coveredSec) && len > c.coveredSec + 60 : atCap;
-  const of = len && partial ? `this ${lengthLabel(len)} video` : 'this video';
-  setText('yt-sum-full-text', partial ? `Covers the first ${lengthLabel(c.coveredSec)} of ${of}. ${c.text}` : c.text);
+  if (!c || c.videoId !== getVideoId() || !c.coveredSec) return '';
+  // Without a length, a read that stopped at the three-hour mark still says
+  // so, so the label does not wait for the player: during an ad it reports
+  // the ad's length, not the video's.
+  return coverageText(c.coveredSec, videoDuration());
+}
+
+// A saved result can open before the player knows the length, so this runs
+// again from paintCost, which every change of length triggers.
+function paintCoverage() {
+  const el = document.getElementById('yt-sum-coverage');
+  if (!el) return;
+  el.textContent = coverageLabel();
+  el.hidden = !el.textContent;
 }
 
 function showResult(summary, coveredSec = null) {
@@ -1326,8 +1736,13 @@ function showResult(summary, coveredSec = null) {
     li.append(num, txt);
     list.appendChild(li);
   });
-  lastCoverage = { videoId: getVideoId(), text: summary.fullSummary, coveredSec };
+  setText('yt-sum-full-text', summary.fullSummary);
+  lastCoverage = { videoId: getVideoId(), coveredSec };
   paintCoverage();
+  // The summary is here (a sign-in brought the account's saved copy, or the
+  // popup made it): a press still waiting on the price has nothing left to do.
+  clearPricePending();
+  setIdleNote('');
   // Said only for the reply that reopened a video paid for earlier; runAnalysis
   // turns it on after this.
   const extra = document.getElementById('yt-sum-saved-extra');
@@ -1346,25 +1761,31 @@ let lastClips = [];
 let lastVideoId = null;
 let activeTab = 'summary';
 
-// The footer acts on whichever tab is open. It used to export the summary
-// whatever was on screen, so on Clips it sat beside each clip's own Copy and
-// quietly handed over something else entirely.
+// Each part of the result as plain text, or '' when this video has none.
+const SECTIONS = {
+  summary: () => (lastSummary ? formatSummaryText(lastSummary) : ''),
+  chapters: () => (lastChapters.length ? formatChaptersText(lastChapters) : ''),
+  clips: () => (lastClips.length ? formatClipsText(lastClips) : ''),
+};
+const COPIED = { summary: 'Summary copied', chapters: 'Chapters copied', clips: 'Clips copied' };
+
+const resultOnScreen = () => Boolean(getVideoId()) && getVideoId() === lastVideoId;
+
+// Copy acts on whichever tab is open. It used to take the summary whatever
+// was on screen, so on Clips it sat beside each clip's own Copy and quietly
+// handed over something else entirely. null when the open tab is empty.
 function currentView() {
+  if (!resultOnScreen()) return null;
+  const body = SECTIONS[activeTab]?.();
+  return body ? { label: activeTab, body } : null;
+}
+
+// What a copy or a file opens with: how much of the video it covers, then
+// which video, so whoever it is pasted or sent to knows both.
+function textHead() {
   const meta = getVideoMeta();
-  if (!meta.videoId || meta.videoId !== lastVideoId) return null;
-  if (activeTab === 'chapters') {
-    if (!lastChapters.length) return null;
-    return { label: 'chapters', meta, body: formatChaptersText(lastChapters, null),
-      text: formatChaptersText(lastChapters, meta), md: formatChaptersMd(lastChapters, meta) };
-  }
-  if (activeTab === 'clips') {
-    if (!lastClips.length) return null;
-    return { label: 'clips', meta, body: formatClipsText(lastClips, null),
-      text: formatClipsText(lastClips, meta), md: formatClipsMd(lastClips, meta) };
-  }
-  if (!lastSummary) return null;
-  return { label: 'summary', meta, body: formatSummaryText(lastSummary, null),
-    text: formatSummaryText(lastSummary, meta), md: formatSummaryMd(lastSummary, meta) };
+  const cover = coverageLabel();
+  return `${cover ? `${cover}\n` : ''}${meta.title}\n${meta.url}\n\n`;
 }
 
 // Reads the panel that is actually on screen rather than the remembered
@@ -1372,16 +1793,20 @@ function currentView() {
 function paintFooter() {
   const footer = document.getElementById('yt-sum-footer');
   const result = document.getElementById('yt-sum-result');
-  if (footer) footer.hidden = !result || result.hidden || !currentView();
+  const any = resultOnScreen() && Boolean(lastSummary || lastChapters.length || lastClips.length);
+  if (footer) footer.hidden = !result || result.hidden || !any;
+  const copy = document.getElementById('yt-sum-copy');
+  if (copy) copy.disabled = !currentView();
 }
 
 function copyCurrent() {
   const view = currentView();
   if (!view) return;
   // A clipboard write can be refused when the page is not focused, and saying
-  // "Copied" when nothing was is worse than saying nothing.
-  navigator.clipboard.writeText(view.text)
-    .then(() => flash('yt-sum-copy', 'Copied'))
+  // "Copied" when nothing was is worse than saying nothing. The flash names
+  // what was taken, since that follows the open tab.
+  navigator.clipboard.writeText(textHead() + view.body)
+    .then(() => flash('yt-sum-copy', COPIED[view.label]))
     .catch(() => flash('yt-sum-copy', "Couldn't copy"));
 }
 
@@ -1408,20 +1833,22 @@ function flash(id, text) {
   flashEl(document.getElementById(id), text);
 }
 
-
-function exportSummary(format) {
-  const view = currentView();
-  if (!view) return;
-  const content = format === 'md' ? view.md : view.text;
-  const mime = format === 'md' ? 'text/markdown' : 'text/plain';
-  const blob = new Blob([content], { type: mime });
+// One plain-text file with everything this video has: a file per tab left two
+// or three files per lecture, and ".md" meant nothing to most people. Markdown
+// stays available through the popup's folder setting.
+function downloadAll() {
+  if (!resultOnScreen()) return;
+  const parts = Object.values(SECTIONS).map(part => part()).filter(Boolean);
+  if (!parts.length) return;
+  const meta = getVideoMeta();
+  const blob = new Blob([`${textHead()}${parts.join('\n\n')}\n`], { type: 'text/plain' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  const stem = slug(view.meta.title) || view.meta.videoId;
-  a.download = `${stem}${view.label === 'summary' ? '' : '-' + view.label}.${format}`;
+  a.download = `${slug(meta.title) || meta.videoId}.txt`;
   a.click();
   URL.revokeObjectURL(url);
+  flashEl(document.getElementById('yt-sum-download'), 'Saved to Downloads', 2400);
 }
 
 // Keeps letters and digits in any script: stripping to [a-z0-9] turned a
@@ -1431,49 +1858,67 @@ function slug(s) {
   return (s || '').toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60);
 }
 
+// An assistant told "I just watched this" answers as if it had, and makes up
+// what one tab's notes leave out. So it gets the summary and the timestamped
+// chapters, whichever tab is open, and is told they are notes.
+const AI_ASK = "These are notes on a YouTube video, not its transcript. Use them to help me, and say when something isn't covered.";
+
+function aiMessage() {
+  if (!resultOnScreen()) return null;
+  let parts = [SECTIONS.summary(), SECTIONS.chapters()].filter(Boolean);
+  // An older saved result can hold clips alone; they are still notes.
+  if (!parts.length) parts = [SECTIONS.clips()].filter(Boolean);
+  if (!parts.length) return null;
+  const meta = getVideoMeta();
+  const cover = coverageLabel();
+  return `${cover ? `${cover}\n` : ''}${AI_ASK}\n\n${meta.title}\n${meta.url}\n\n${parts.join('\n\n')}`;
+}
+
 function openInAI(ai) {
-  const view = currentView();
-  if (!view) return;
-  const message = `I just watched this YouTube video: ${view.meta.title}\n${view.meta.url}\n\n${view.body}\n\nCan you help me explore this further?`;
-
+  const message = aiMessage();
+  if (!message) return;
   // Claude and ChatGPT read the prompt out of the URL. Gemini has no such
-  // parameter — it ignores ?q= and opens an empty box — so the text goes to the
-  // clipboard and the button says so, rather than losing it silently.
-  if (ai === 'gemini') {
-    // Gemini has no prompt parameter at all, so it is always the clipboard.
-    // Chrome checks focus when the write is performed, not when it is asked
-    // for, so the tab has to wait: opening it first moved focus away and the
-    // write failed. The tab is opened from the service worker rather than
-    // window.open, which no longer has a gesture to spend by then.
-    navigator.clipboard.writeText(message).then(
-      () => {
-        flashOpenBtn('gemini', 'Copied — paste it');
-        // Long enough to read before Gemini takes the screen; without it the
-        // only explanation of where the text went is never seen.
-        setTimeout(() => openTab(BARE_URLS.gemini), 900);
-      },
-      () => flashOpenBtn('gemini', "Couldn't copy"),
-    );
-    return;
-  }
-
-  // Devanagari costs nine characters per letter once encoded, so a Hindi
-  // summary reaches this limit where an English one does not. Past it the
-  // request is dropped somewhere in the browser with nothing said, so it
-  // falls back to the clipboard, which has no such ceiling.
+  // parameter (it ignores ?q= and opens an empty box), so for it the text
+  // always goes to the clipboard. Devanagari costs nine characters per letter
+  // once encoded, and a summary with its chapters often passes this limit;
+  // past it the request is dropped somewhere in the browser with nothing
+  // said, so it goes to the clipboard too, which has no such ceiling.
   const q = encodeURIComponent(message);
-  if (q.length > 7000) {
-    navigator.clipboard.writeText(message).then(
-      () => { flashOpenBtn(ai, 'Copied — paste it'); setTimeout(() => openTab(BARE_URLS[ai]), 900); },
-      () => flashOpenBtn(ai, "Couldn't copy"),
-    );
-    return;
-  }
+  if (ai === 'gemini' || q.length > 7000) return handOverByClipboard(ai, message);
   const urls = {
     claude: `https://claude.ai/new?q=${q}`,
     chatgpt: `https://chatgpt.com/?q=${q}`,
   };
   if (urls[ai]) openTab(urls[ai]);
+}
+
+// The assistant then opens with an empty box, which looks like a broken
+// button unless something says to paste. The line under the buttons says it
+// and stays until the next click, so it is still there for anyone who comes
+// back to look. Chrome checks focus when the write is performed, not when it
+// is asked for, so the tab waits for the write; and a moment more, so the
+// line is read before the assistant takes the screen. The tab is opened from
+// the service worker rather than window.open, which no longer has a gesture
+// to spend by then.
+const HANDOVER_DELAY_MS = 1200;
+const PASTE_KEYS = /mac/i.test(navigator.userAgentData?.platform || navigator.platform || '') ? '⌘V' : 'Ctrl+V';
+
+function handOverByClipboard(ai, message) {
+  navigator.clipboard.writeText(message).then(
+    () => {
+      flashOpenBtn(ai, 'Copied');
+      setPasteHint(`Copied. Paste into the chat with ${PASTE_KEYS}.`);
+      setTimeout(() => openTab(BARE_URLS[ai]), HANDOVER_DELAY_MS);
+    },
+    () => flashOpenBtn(ai, "Couldn't copy"),
+  );
+}
+
+function setPasteHint(text) {
+  const el = document.getElementById('yt-sum-paste-hint');
+  if (!el) return;
+  el.textContent = text;
+  el.hidden = !text;
 }
 
 function openTab(url) {
@@ -1492,52 +1937,75 @@ function flashOpenBtn(ai, text) {
   flashEl(document.querySelector(`.yt-sum-open-btn[data-ai="${ai}"]`), text, 2400);
 }
 
-function formatSummaryText(s, meta) {
-  const head = meta ? `${meta.title}\n${meta.url}\n\n` : '';
-  return `${head}KEY TAKEAWAYS\n${s.takeaways.map(t => `• ${t}`).join('\n')}\n\nSUMMARY\n${s.fullSummary}`;
-}
-
-function formatSummaryMd(s, meta) {
-  return `# ${meta.title}\n\n${meta.channel ? `**${meta.channel}**  \n` : ''}[Watch on YouTube](${meta.url})\n\n## Key takeaways\n\n${s.takeaways.map(t => `- ${t}`).join('\n')}\n\n## Summary\n\n${s.fullSummary}\n`;
-}
-
-function formatChaptersText(chapters, meta) {
-  const head = meta ? `${meta.title}\n${meta.url}\n\n` : '';
-  return `${head}CHAPTERS\n${chapters.map(c => `${fmtTime(c.startSec)}  ${c.title}\n  ${c.detail}`).join('\n\n')}`;
-}
-
-function formatChaptersMd(chapters, meta) {
-  return `# ${meta.title}\n\n${meta.channel ? `**${meta.channel}**  \n` : ''}[Watch on YouTube](${meta.url})\n\n## Chapters\n\n${chapters.map(c => `- **${fmtTime(c.startSec)} — ${c.title}**  \n  ${c.detail}`).join('\n')}\n`;
-}
-
-function formatClipsText(clips, meta) {
-  const head = meta ? `${meta.title}\n${meta.url}\n\n` : '';
-  return `${head}CLIP MOMENTS\n${clips.map(c => `${fmtTime(c.startSec)} – ${fmtTime(c.endSec)}\nHook: ${c.hook}\nCaption: ${c.caption}\nWhy: ${c.why}`).join('\n\n')}`;
-}
-
-function formatClipsMd(clips, meta) {
-  return `# ${meta.title}\n\n${meta.channel ? `**${meta.channel}**  \n` : ''}[Watch on YouTube](${meta.url})\n\n## Clip moments\n\n${clips.map(c => `### ${fmtTime(c.startSec)} – ${fmtTime(c.endSec)}\n\n- **Hook:** ${c.hook}\n- **Caption:** ${c.caption}\n- **Why:** ${c.why}`).join('\n\n')}\n`;
-}
+// The error screen carries the same button when trying later can work.
+const SAVE_BUTTONS = [['yt-sum-save', 'yt-sum-save-label'], ['yt-sum-error-save', 'yt-sum-error-save-label']];
 
 async function refreshSaveState() {
   const videoId = getVideoId();
-  const btn = document.getElementById('yt-sum-save');
-  if (!videoId || !btn) return;
+  if (!videoId || !document.getElementById('yt-sum-save')) return;
   const queued = await isQueued(videoId);
-  btn.classList.toggle('is-saved', queued);
-  setText('yt-sum-save-label', queued ? 'Saved' : 'Save for later');
+  for (const [btnId, labelId] of SAVE_BUTTONS) {
+    document.getElementById(btnId)?.classList.toggle('is-saved', queued);
+    setText(labelId, queued ? 'Saved for later' : 'Save for later');
+  }
 }
 
-// Queues the URL only — no AI call, so it costs the user nothing from their quota.
+// Queues the URL only, no AI call, so it costs the user nothing from their
+// quota. The note under the button says where the video went and leads there,
+// and a press that un-saves says so, so a misclick never quietly loses one.
 async function toggleSaveForLater() {
   const meta = getVideoMeta();
   if (!meta.videoId) return;
-  if (await isQueued(meta.videoId)) {
-    await removeFromQueue(meta.videoId);
-  } else {
-    await addToQueue(meta);
-  }
+  const saved = !(await isQueued(meta.videoId));
+  // The length goes with it, so the popup can price a batch of saved videos.
+  if (saved) await addToQueue({ ...meta, durationSec: videoDuration() });
+  else await removeFromQueue(meta.videoId);
   refreshSaveState();
+  paintSavedNote(saved);
+}
+
+// Under the Save button on the idle view and on the error screen. The saved
+// list lives in this browser only, so the note says so rather than leaving
+// "follows your account" to be assumed.
+const SAVED_NOTES = ['yt-sum-idle-note', 'yt-sum-error-note'];
+let savedNoteOn = false;
+
+function paintSavedNote(saved) {
+  for (const id of SAVED_NOTES) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    el.textContent = saved ? 'Saved on this computer · ' : 'Removed from saved videos';
+    if (saved) el.append(libraryLink());
+    el.hidden = false;
+  }
+  savedNoteOn = true;
+}
+
+// The note spoke of one account's saved list; any other note the idle line
+// was given since is left alone.
+function clearSavedNote() {
+  if (!savedNoteOn) return;
+  savedNoteOn = false;
+  for (const id of SAVED_NOTES) {
+    const el = document.getElementById(id);
+    if (el) el.hidden = true;
+  }
+}
+
+function libraryLink() {
+  const link = document.createElement('button');
+  link.type = 'button';
+  link.className = 'yt-sum-link';
+  link.textContent = 'Open library';
+  link.addEventListener('click', openLibrary);
+  return link;
+}
+
+// The toolbar icon is often hidden under Chrome's puzzle piece, and a page
+// cannot open the toolbar popup itself, so the background opens the library
+// (the popup's own page) in a tab.
+function openLibrary() {
+  chrome.runtime.sendMessage({ type: 'OPEN_OPTIONS' }).catch(() => {});
 }
 
 function paintSummaryPanel() {
@@ -1582,14 +2050,6 @@ function seekTo(sec) {
     video.currentTime = sec;
     video.play?.();
   }
-}
-
-function fmtTime(sec) {
-  const s = Math.max(0, Math.round(sec));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const r = s % 60;
-  return h ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}` : `${m}:${String(r).padStart(2, '0')}`;
 }
 
 function renderChapters(chapters) {
@@ -1740,6 +2200,26 @@ function watchDuration(attempt = 0) {
     v.addEventListener('durationchange', () => paintCost());
     paintCost();
   }
+  watchAds();
+}
+
+// The end of an ad need not change the length the <video> reports (the real
+// video may have loaded under it), so the player's ad-showing class is watched
+// too: the price appears as the ad ends, and a press waiting for it goes on
+// once that length holds (steadyLength).
+function watchAds() {
+  const player = document.querySelector('#movie_player');
+  if (!player || player.dataset.rcAds === COPY_TOKEN) return;
+  player.dataset.rcAds = COPY_TOKEN;
+  let was = player.classList.contains('ad-showing');
+  const obs = new MutationObserver(() => {
+    if (!chrome.runtime?.id) return obs.disconnect();
+    const now = player.classList.contains('ad-showing');
+    if (now === was) return;
+    was = now;
+    paintCost();
+  });
+  obs.observe(player, { attributes: true, attributeFilter: ['class'] });
 }
 
 // The script now runs on every YouTube page, because moving from the home page
@@ -1793,8 +2273,12 @@ function onNavigate() {
   lastChapters = [];
   lastClips = [];
   lastVideoId = null;
-  // A checkout being watched for belongs to the paywall that was just left.
+  // A checkout being watched for belongs to the paywall that was just left,
+  // and a press waiting for a price to the video it was made on.
   stopConfirming();
+  clearPricePending();
+  setIdleNote('');
+  setPasteHint('');
   const f = document.getElementById('yt-sum-footer');
   if (f) f.hidden = true;
   hideNudge();
@@ -1837,7 +2321,21 @@ if (!alreadyRunning()) {
   for (const id of [SIDEBAR_ID, 'yt-sum-reopen']) document.getElementById(id)?.remove();
   document.addEventListener('yt-navigate-finish', onNavigate);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && chrome.runtime?.id && document.getElementById(SIDEBAR_ID)) refreshAccount();
+    if (document.hidden) {
+      hiddenSince = Date.now();
+      return;
+    }
+    // The wait for a payment does not poll while this tab is hidden, and
+    // Chrome may have frozen it, so the time away does not use it up.
+    if (hiddenSince && confirmTimer !== null) confirmUntil += Date.now() - hiddenSince;
+    hiddenSince = 0;
+    if (!chrome.runtime?.id || !document.getElementById(SIDEBAR_ID)) return;
+    // Back from Dodo's tab: a payment being waited for is checked now, not on
+    // the next tick. One that already ran out is looked for too, past the
+    // usual throttle, so a payment made meanwhile still says so.
+    if (confirmTimer !== null) return checkPayment();
+    if (document.getElementById('yt-sum-upgrade')?.classList.contains('is-stalled')) lastAccountRefresh = 0;
+    refreshAccount();
   });
   // A summary of this video made elsewhere — the popup's queue, or another
   // tab — lands in the library, not in this panel. Paint it the moment it

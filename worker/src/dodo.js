@@ -119,8 +119,11 @@ export async function getPayment(env, paymentId) {
   return r.status === 200 && r.data && typeof r.data === 'object' ? r.data : null;
 }
 
-export async function createCheckout(env, { productId, nonce, customerId }) {
-  const r = await call(env, 'POST', '/checkouts', {
+// `email` is the Google address signed in to Roughcut. A first purchase
+// starts its new customer with it, so the receipt goes to the account the
+// credits go to, and support can match one to the other.
+export async function createCheckout(env, { productId, nonce, customerId, email, plan }) {
+  const session = (withEmail) => ({
     product_cart: [{ product_id: productId, quantity: 1 }],
     // The nonce, not the install id, is what travels through Dodo. It only
     // means something to our database, so a leaked payment record cannot be
@@ -131,15 +134,35 @@ export async function createCheckout(env, { productId, nonce, customerId }) {
       // By default Dodo files a payment under any existing customer with the
       // same email. Typing someone else's email at checkout would then link
       // this browser to that person's credits. A first purchase from a
-      // browser always starts a customer of its own.
-      : { feature_flags: { always_create_new_customer: true } }),
-    return_url: env.CHECKOUT_RETURN_URL || 'https://rough-cut.in/thanks',
+      // browser always starts a customer of its own, prefilled address or not.
+      : { feature_flags: { always_create_new_customer: true }, ...(withEmail ? { customer: { email } } : {}) }),
+    return_url: returnUrl(env, plan),
   });
+  let r = await call(env, 'POST', '/checkouts', session(Boolean(email)));
+  // Should Dodo refuse the prefilled address, the checkout opens without it,
+  // as it did before, rather than not at all.
+  if (email && !customerId && r.status >= 400 && r.status < 500) {
+    console.error('dodo checkout refused the email', r.status, JSON.stringify(r.data).slice(0, 300));
+    r = await call(env, 'POST', '/checkouts', session(false));
+  }
   if ((r.status === 200 || r.status === 201) && r.data && r.data.checkout_url) {
     return { url: r.data.checkout_url, sessionId: r.data.session_id || null };
   }
   console.error('dodo checkout failed', r.status, JSON.stringify(r.data).slice(0, 300));
   return null;
+}
+
+// The thanks page names what was bought from ?plan=. Dodo adds the payment's
+// outcome to this address on the way back; the page reads both.
+function returnUrl(env, plan) {
+  const base = env.CHECKOUT_RETURN_URL || 'https://rough-cut.in/thanks';
+  try {
+    const u = new URL(base);
+    if (plan) u.searchParams.set('plan', plan);
+    return u.toString();
+  } catch {
+    return base;
+  }
 }
 
 export async function portalLink(env, customerId) {

@@ -119,8 +119,10 @@ async function remember(next) {
   await writeAccount(merged);
 }
 
-export const analyze = (videoId, { durationSec, hotspots } = {}) =>
-  post('analyze', { videoId, durationSec: durationSec || undefined, hotspots: hotspots || [] });
+// priced: the credits shown at the press. The server refuses (PRICE_CHANGED)
+// rather than charge more than that; left out, it charges what it measures.
+export const analyze = (videoId, { durationSec, priced, hotspots } = {}) =>
+  post('analyze', { videoId, durationSec: durationSec || undefined, priced: priced || undefined, hotspots: hotspots || [] });
 export const synthesize = (entries) => post('synthesize', { entries });
 export const checkout = (plan) => post('checkout', { plan });
 export const portal = () => post('portal', {});

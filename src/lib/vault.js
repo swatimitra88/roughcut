@@ -3,7 +3,7 @@
    FileSystemDirectoryHandle is a structured-cloneable object that chrome.storage
    cannot serialise. */
 
-import { currentOwner, GUEST, LEGACY_OWNER_KEY } from './owner.js';
+import { currentOwner, keyFor, GUEST, LEGACY_OWNER_KEY } from './owner.js';
 
 const DB_NAME = 'roughcut-vault';
 const STORE = 'handles';
@@ -11,6 +11,13 @@ const STORE = 'handles';
 // account on this browser never writes its summaries into the first one's folder.
 const LEGACY_HANDLE_KEY = 'dir';
 const handleKey = (owner) => `dir:${owner}`;
+
+// Which videos already went to the connected folder, per account:
+// `vault_written:<owner>` → { videoId: file name }. A summary never changes
+// once made, so each file is written once. People add their own notes to
+// these files, move them into subfolders or delete them; rewriting on every
+// open erased the notes and brought back what they had moved or deleted.
+const WRITTEN = 'vault_written';
 
 function idb() {
   return new Promise((resolve, reject) => {
@@ -47,7 +54,11 @@ export function isSupported() {
 
 export async function chooseFolder() {
   const handle = await window.showDirectoryPicker({ id: 'roughcut', mode: 'readwrite' });
-  await put(handleKey(await currentOwner()), handle);
+  const owner = await currentOwner();
+  await put(handleKey(owner), handle);
+  // A folder just chosen has had nothing from us yet. Files already in it
+  // are still never touched (see writeNew).
+  await chrome.storage.local.remove(keyFor(WRITTEN, owner));
   return handle;
 }
 
@@ -68,7 +79,9 @@ export async function getFolder() {
 }
 
 export async function forgetFolder() {
-  await put(handleKey(await currentOwner()), null);
+  const owner = await currentOwner();
+  await put(handleKey(owner), null);
+  await chrome.storage.local.remove(keyFor(WRITTEN, owner));
 }
 
 // Chrome drops write permission across restarts, so it has to be re-checked
@@ -160,48 +173,62 @@ export function toMarkdown(entry) {
   return L.join('\n');
 }
 
-export async function writeEntry(handle, entry) {
-  const file = await handle.getFileHandle(fileNameFor(entry), { create: true });
+// Creates the file only when no file of that name is there. One that is (an
+// export from before this record existed, or the person's own) is left as it
+// is. False when nothing was written.
+async function writeNew(handle, entry) {
+  const name = fileNameFor(entry);
+  try {
+    await handle.getFileHandle(name);
+    return false;
+  } catch (err) {
+    // A folder of that name is theirs too; only a missing name is ours to fill.
+    if (err && err.name === 'TypeMismatchError') return false;
+    if (!err || err.name !== 'NotFoundError') throw err;
+  }
+  const file = await handle.getFileHandle(name, { create: true });
   const w = await file.createWritable();
   await w.write(toMarkdown(entry));
   await w.close();
+  return true;
 }
 
-// Returns { written, failed } rather than throwing, so one bad entry cannot
-// abort a whole export.
-export async function syncAll(handle, entries) {
-  let written = 0, failed = 0;
+const hasContent = (e) => Boolean(e.summary || e.chapters?.length || e.clips?.length);
+
+// Syncs run one at a time: the one on open and a press of Export all would
+// otherwise both find a file missing and both write it.
+let syncing = Promise.resolve();
+
+// Returns { written, failed, total } rather than throwing, so one bad entry
+// cannot abort a whole export. `total` counts the summaries there are to
+// export at all, so "nothing new" and "nothing yet" can be told apart.
+export function syncAll(handle, entries) {
+  const run = syncing.then(() => syncNew(handle, entries));
+  syncing = run.catch(() => {});
+  return run;
+}
+
+async function syncNew(handle, entries) {
+  const key = keyFor(WRITTEN, await currentOwner());
+  const { [key]: record = {} } = await chrome.storage.local.get(key);
+  let written = 0, failed = 0, total = 0;
   for (const entry of entries) {
-    if (!entry.summary && !entry.chapters?.length && !entry.clips?.length) continue;
-    try { await writeEntry(handle, entry); written++; }
-    catch { failed++; }
+    if (!hasContent(entry)) continue;
+    total++;
+    if (record[entry.videoId]) continue;
+    try {
+      if (await writeNew(handle, entry)) written++;
+      record[entry.videoId] = fileNameFor(entry);
+    } catch { failed++; }
   }
-  return { written, failed };
+  await chrome.storage.local.set({ [key]: record });
+  return { written, failed, total };
 }
 
 const NUDGE_KEY = 'vault_nudge_dismissed';
 // Asked once the first summary is in: the moment someone has just seen what
 // is worth keeping.
 const NUDGE_AFTER = 1;
-
-// chrome.storage.local caps at ~10MB without unlimitedStorage. With it the cap
-// is gone, but usage is still worth surfacing — a bloated profile is slow.
-const SOFT_LIMIT_BYTES = 8 * 1024 * 1024;
-
-export async function storageUsed() {
-  try {
-    const bytes = await chrome.storage.local.getBytesInUse(null);
-    return { bytes, pressure: bytes / SOFT_LIMIT_BYTES };
-  } catch {
-    return { bytes: 0, pressure: 0 };
-  }
-}
-
-export function formatBytes(b) {
-  if (b < 1024) return `${b} B`;
-  if (b < 1024 * 1024) return `${(b / 1024).toFixed(0)} KB`;
-  return `${(b / 1024 / 1024).toFixed(1)} MB`;
-}
 
 // The offer only earns its place once the user has enough saved to lose.
 export async function shouldNudge(entryCount, hasFolder) {
