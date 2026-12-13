@@ -759,9 +759,14 @@ async function measureDuration(env, videoId) {
     console.error('duration unmeasured', videoId, err && err.message);
     return null;
   }
-  if (videoUnreadable(r)) throw upstreamError('VIDEO_UNAVAILABLE', false);
+  if (videoUnreadable(r) || (genericRefusal(r) && await measuringWorks(env))) {
+    throw upstreamError('VIDEO_UNAVAILABLE', false);
+  }
   const audio = (r.byModality || []).find(d => d && d.modality === 'AUDIO');
-  if (audio && audio.tokenCount > 0) return audio.tokenCount / AUDIO_TOKENS_PER_SEC;
+  if (audio && audio.tokenCount > 0) {
+    await noteMeasuringWorks(env);
+    return audio.tokenCount / AUDIO_TOKENS_PER_SEC;
+  }
   console.error('duration unmeasured', videoId, JSON.stringify(r.byModality || r.error || null), r.message || '');
   return null;
 }
@@ -776,6 +781,25 @@ const NAMES_VIDEO_RE = /\b(video|youtube|url|uri)\b/i;
 const CANNOT_READ_RE = /\b(not available|unavailable|private|not accessible|inaccessible|not found|cannot|can't|could not|couldn't|unable|failed to|not supported|unsupported)\b/i;
 const videoUnreadable = (r) => Boolean(r && r.error === 400 && r.message
   && NAMES_VIDEO_RE.test(r.message) && CANNOT_READ_RE.test(r.message) && !/\bmime\b/i.test(r.message));
+
+// What Google actually answers for a removed, private or members-only video:
+// a bare "Request contains an invalid argument." (checked on 13 Dec 2026). A
+// request we built wrong would say the same for every video, so it counts as
+// "this video" only while other videos are still being measured: the last
+// success is kept for a few hours, written at most every 10 minutes.
+const genericRefusal = (r) => Boolean(r && r.error === 400 && /invalid argument/i.test(r.message || ''));
+const MEASURE_OK_KEY = 'health:measure-ok';
+const MEASURE_OK_FOR_MS = 6 * 60 * 60 * 1000;
+let measureOkNotedAt = 0;
+async function noteMeasuringWorks(env) {
+  if (Date.now() - measureOkNotedAt < 10 * 60 * 1000) return;
+  measureOkNotedAt = Date.now();
+  await env.CACHE.put(MEASURE_OK_KEY, String(Date.now()), { expirationTtl: 86400 }).catch(() => {});
+}
+async function measuringWorks(env) {
+  const at = Number(await env.CACHE.get(MEASURE_OK_KEY).catch(() => null));
+  return Boolean(at) && Date.now() - at < MEASURE_OK_FOR_MS;
+}
 
 // ── Analysis ─────────────────────────────────────────────────────────────────
 
@@ -1815,7 +1839,7 @@ async function handleAdmin(request, env, url) {
       const sec = audio ? audio.tokenCount / AUDIO_TOKENS_PER_SEC : null;
       // unreadable is the verdict a paid read would act on: true refuses the
       // video as VIDEO_UNAVAILABLE before any charge.
-      return jsonRes({ videoId: v, endSec: end, ...counted, unreadable: videoUnreadable(counted),
+      return jsonRes({ videoId: v, endSec: end, ...counted, unreadable: videoUnreadable(counted) || (genericRefusal(counted) && await measuringWorks(env)),
         durationSec: sec && Math.round(sec), credits: sec && creditsFor(sec) });
     }
   }
