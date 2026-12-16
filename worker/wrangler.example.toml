@@ -1,3 +1,6 @@
+# Template. Copy to wrangler.toml (git-ignored, so account IDs never reach
+# GitHub) and fill in the <...> values. Deploys read wrangler.toml.
+
 name = "roughcut-api"
 main = "src/index.js"
 compatibility_date = "2026-09-01"
@@ -28,7 +31,7 @@ CHECKOUT_RETURN_URL = "https://rough-cut.in/thanks"
 # authorises nothing — but the Worker needs its own copy: it is sent in the
 # token exchange and is what an id token's "aud" claim is checked against, so a
 # token minted for some other application is refused. Must be the exact same
-# value as GOOGLE_CLIENT_ID in src/lib/auth.js. While it is empty sign-in is
+# value as "googleClientId" in config.local.json. While it is empty sign-in is
 # off, and because every new analysis and Combine needs a signed-in account,
 # the Worker answers all of them with SIGNIN_UNAVAILABLE. GOOGLE_CLIENT_SECRET
 # and SESSION_SECRET (below) must be set as well.

@@ -1,0 +1,4 @@
+{
+  "googleClientId": "<your-client-id>.apps.googleusercontent.com",
+  "devExtensionId": "<the ID chrome://extensions shows for your unpacked copy>"
+}

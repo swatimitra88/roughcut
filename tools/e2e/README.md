@@ -12,9 +12,9 @@ node tools/e2e/recapture.js      # paywall + restored-from-library states, free
 node tools/e2e/seektest.js       # jump-to accuracy on a playable video, free
 ```
 
-Every video needs a Google sign-in, so the runs need a build with
-`GOOGLE_CLIENT_ID` filled in (SETUP.md step 3) and a profile that is already
-signed in. Google may refuse to sign in a browser that automation is driving, so
+Every video needs a Google sign-in, so the runs need `googleClientId` and
+`devExtensionId` in `config.local.json` (SETUP.md step 3) and a profile that is
+already signed in. Google may refuse to sign in a browser that automation is driving, so
 sign in by hand once: from the repo root, start Chrome for Testing yourself
 (the binary under `tools/e2e/browsers/`) with
 `--user-data-dir=tools/e2e/profile --load-extension="$PWD"`, open any video,

@@ -1,5 +1,29 @@
 const esbuild = require('esbuild');
+const fs = require('fs');
 const watch = process.argv.includes('--watch');
+
+// Account-specific values live in config.local.json, which is git-ignored so
+// they never reach GitHub. Copy config.example.json to start one. Without it
+// the build still works, but sign-in is off (see SETUP.md step 3).
+let local = {};
+if (fs.existsSync('config.local.json')) {
+  local = JSON.parse(fs.readFileSync('config.local.json', 'utf8'));
+} else {
+  console.warn('No config.local.json: building without a Google client id, so sign-in is off.');
+}
+
+// A value still holding the template's <placeholder> is treated as missing, so
+// package.js's "client id present" check can't pass on an unedited copy.
+// GOOGLE_CLIENT_ID in the environment wins (the local tests pass a dummy one).
+// Watch mode reads this once: restart `npm run watch` after editing the file.
+function clientId() {
+  const id = process.env.GOOGLE_CLIENT_ID ?? local.googleClientId ?? '';
+  if (id && !/^[\w-]+\.apps\.googleusercontent\.com$/.test(id)) {
+    console.warn(`config.local.json googleClientId isn't a real client id ("${id}"), so sign-in is off.`);
+    return '';
+  }
+  return id;
+}
 
 const shared = {
   bundle: true,
@@ -7,6 +31,7 @@ const shared = {
   target: 'chrome127',
   outdir: 'dist',
   minify: false,
+  define: { __GOOGLE_CLIENT_ID__: JSON.stringify(clientId()) },
 };
 
 const builds = [

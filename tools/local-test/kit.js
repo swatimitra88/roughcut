@@ -16,7 +16,9 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 // A copy of the built extension that talks to the fake server.
 function buildExtension(port) {
-  execFileSync('node', ['build.js'], { cwd: REPO, stdio: 'ignore' });
+  // The tests stub Google's sign-in window, so any well-formed client id will
+  // do; a dummy one keeps them working in a checkout with no config.local.json.
+  execFileSync('node', ['build.js'], { cwd: REPO, stdio: 'ignore', env: { ...process.env, GOOGLE_CLIENT_ID: 'local-test.apps.googleusercontent.com' } });
   const ext = path.join(OUT, `ext-${port}`);
   fs.rmSync(ext, { recursive: true, force: true });
   fs.mkdirSync(path.join(ext, 'dist'), { recursive: true });

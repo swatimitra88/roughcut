@@ -83,6 +83,7 @@ Roughcut has three parts, all in this repository:
 | `src/` | Extension code. `content.js` is the panel on YouTube. `popup.js` is the toolbar popup and library. `background.js` runs in the background. `src/lib/` holds shared pieces: sign-in, server calls, library, collections, export. |
 | `manifest.json`, `popup.html`, `popup.css`, `sidebar.css`, `icons/` | The extension's manifest, popup page, styles and icons |
 | `build.js` | Bundles `src/` into `dist/` with esbuild (a JavaScript bundler) |
+| `config.example.json`, `worker/wrangler.example.toml` | Templates for the two settings files that hold account IDs. The real ones (`config.local.json`, `worker/wrangler.toml`) are kept out of GitHub. |
 | `package.js` | Builds `roughcut.zip` for the Chrome Web Store, with only the files the extension needs |
 | `worker/` | The server: `src/index.js` (main API), `src/auth.js` (Google sign-in), `src/dodo.js` (payments and credits), `src/dashboard.js` (admin stats page), `schema.sql` and `migrations/` (database tables) |
 | `site/` | The website (`public/`) and its Cloudflare settings |
@@ -94,6 +95,13 @@ Roughcut has three parts, all in this repository:
 ## Running it yourself
 
 You need Node.js and Google Chrome. The tests and the packaging step assume a Mac. On another system, set `CHROME` to your Chrome path and install `zip`.
+
+**Settings that stay off GitHub**
+
+Account-specific IDs (Google sign-in, Dodo products, Cloudflare database, extension IDs) are not in this repository. They live in two git-ignored files that you create from the templates:
+
+- `config.local.json`, copied from `config.example.json`: the Google sign-in client ID that gets built into the extension. Without it the extension builds, but sign-in is off. Restart `npm run watch` after changing it.
+- `worker/wrangler.toml`, copied from `worker/wrangler.example.toml`: the server's settings. Deploys read this file.
 
 **Build the extension**
 
@@ -107,7 +115,7 @@ To load it, open `chrome://extensions` in Chrome and switch on **Developer mode*
 **Why your copy may be refused**
 
 A copy you load yourself gets its own extension ID, based on the folder it's in. The live server refuses IDs it doesn't know, and Google sign-in fails for them too. There are two ways to fix it:
-- Ask the owner for the store item's public key and add it to `manifest.json` as `"key"` ([SETUP.md](SETUP.md), "Pin the ID for local development"). Your copy then gets the published ID.
+- Ask the owner for the store item's public key and add it to `manifest.json` as `"key"` ([SETUP.md](SETUP.md), "Pin the ID for local development"). Your copy then gets the published ID. Don't commit that change: SETUP.md shows how to keep it out of git.
 - Or the owner adds your ID to the server and to Google's sign-in settings (SETUP.md steps 2 and 3).
 
 **Run the tests** (headless Chrome against a stand-in server; no real sign-in, AI or payment)
@@ -124,7 +132,7 @@ Run them one at a time.
 
 This needs your own Cloudflare, Google, Gemini and Dodo accounts.
 
-1. Put each secret named in the comments of `worker/wrangler.toml` into `worker/.dev.vars`, one `NAME=value` per line. That file is git-ignored. Never commit it, and never put keys anywhere else in the repository.
+1. Copy `worker/wrangler.example.toml` to `worker/wrangler.toml` and fill in the `<...>` values. Put each secret named in its comments into `worker/.dev.vars`, one `NAME=value` per line. `.dev.vars` is git-ignored too. Never commit it, and never put keys anywhere else in the repository.
 2. Create the local database:
 
    ```bash

@@ -102,6 +102,6 @@ if (signedIn) {
   console.log('This package cannot sign anyone in, and every video needs a sign-in, so nobody');
   console.log('can use it: no free videos, no purchases. That is fine for the draft upload');
   console.log('that mints your Item ID, and fatal if you submit it.');
-  console.log('To make it submittable: put the client id in src/lib/auth.js, re-run');
+  console.log('To make it submittable: put the client id in config.local.json, re-run');
   console.log('`npm run package`, and upload the new zip over the draft. See SETUP.md step 3.');
 }

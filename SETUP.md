@@ -11,9 +11,9 @@ against: the panel says sign-in isn't set up, and only saved summaries open.
 
 ## 1. Create the Chrome Web Store item (this is what fixes the extension ID)
 
-Your server only accepts calls from one extension ID. Right now that is
-`<dev-extension-id>`, which is a hash of this folder's path on
-this Mac. **The Web Store assigns a different, permanent ID on publish.** If you
+Your server only accepts calls from the extension IDs it lists. An unpacked
+copy's ID (`devExtensionId` in `config.local.json`) is a hash of this folder's
+path on this Mac. **The Web Store assigns a different, permanent ID on publish.** If you
 submit without doing this, every call from every installed copy returns 403 —
 summaries, chapters, clips, and checkout. The listing would be live and
 completely broken.
@@ -41,6 +41,10 @@ copy you develop against shares the published ID instead of silently drifting:
 This does not change the published ID — the store re-signs the package either
 way. It only keeps `chrome://extensions` showing the same ID as the dashboard.
 
+The key reveals the store item's ID, so keep it off GitHub: run
+`git update-index --skip-worktree manifest.json` once after adding it, and git
+will leave your local change out of every commit.
+
 ---
 
 ## 2. Tell the server about the published ID
@@ -48,6 +52,13 @@ way. It only keeps `chrome://extensions` showing the same ID as the dashboard.
 ```bash
 cd worker
 ```
+
+`wrangler.toml` holds this account's IDs, so it is git-ignored and stays on
+this Mac. On a fresh clone, copy `wrangler.example.toml` to `wrangler.toml`
+and fill in the `<...>` values first. Older commits still contain a
+`wrangler.toml` (with placeholders), so checking one out replaces your file and
+switching back deletes it: keep a copy in `worker/backups/` (git-ignored) and
+refresh it whenever you edit the file.
 
 Edit `wrangler.toml` and list both IDs, comma-separated — the dev one keeps
 working alongside the published one:
@@ -143,11 +154,15 @@ cannot be done first.
      **Publish branding** within 7 days, or the result lapses and you verify
      again.
 
-Then put the client ID into [`src/lib/auth.js`](src/lib/auth.js):
+Then put the client ID into `config.local.json` (copy
+[`config.example.json`](config.example.json) to start it). `build.js` compiles
+it into the extension. The file is git-ignored, so the ID stays off GitHub:
 
-```js
-export const GOOGLE_CLIENT_ID = '<your-client-id>.apps.googleusercontent.com';
+```json
+"googleClientId": "<your-client-id>.apps.googleusercontent.com"
 ```
+
+If `npm run watch` is running, restart it after editing the file.
 
 And into `worker/wrangler.toml`, under `[vars]`, as the **same value**:
 
@@ -246,7 +261,7 @@ in test mode (done 11 Nov 2026) and again in live mode:
 2. **Products → Collections → Create Collection**: name `Roughcut plans`,
    brand RoughCut, products Starter, Standard and Pro (not the one-time pack),
    behaviour left on "Inherit from business". Plan changes only work between
-   products in one collection. Test-mode id: `<pdc_...>`.
+   products in one collection.
 
 Dodo's docs don't say how many credits a mid-month upgrade grants, so check
 it in test mode: buy Starter with a test card, use some credits, press
@@ -357,7 +372,7 @@ privacy page, and it must already say that every user signs in.
 
 **This is the step most likely to cost you the launch.** `GOOGLE_CLIENT_ID` is
 a build-time constant: esbuild inlines it, so the zip carries whatever
-`src/lib/auth.js` held when it was built. The zip uploaded in step 1 was built
+`config.local.json` held when it was built. The zip uploaded in step 1 was built
 before the client existed, so it has an empty one — correct then, fatal now.
 
 Submit that first zip and nobody can run a single video, free or paid: the

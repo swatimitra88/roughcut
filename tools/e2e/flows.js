@@ -8,7 +8,9 @@ const EXT = path.resolve(__dirname, '..', '..');
 const HERE = __dirname;
 const OUT = path.join(HERE, 'out');
 const PROFILE = path.join(HERE, 'profile');
-const EXPECTED_ID = '<dev-extension-id>';
+// The unpacked copy's ID the server allows, from the git-ignored config.local.json.
+const LOCAL_CONFIG = path.join(EXT, 'config.local.json');
+const EXPECTED_ID = fs.existsSync(LOCAL_CONFIG) ? JSON.parse(fs.readFileSync(LOCAL_CONFIG, 'utf8')).devExtensionId || '' : '';
 
 const VIDEOS = [
   { id: 'aircAruvnKk', why: 'long (19 min): shows the "counts as 2" cost line' },
@@ -79,7 +81,7 @@ async function dismissConsent(page) {
     const sw = await browser.waitForTarget(t => t.type() === 'service_worker' && t.url().startsWith('chrome-extension://'), { timeout: 20000 });
     extId = new URL(sw.url()).host;
   } catch { log('!! extension service worker never appeared — extension not loaded'); }
-  log('extension id:', extId, extId === EXPECTED_ID ? '(allowlisted)' : '!! NOT the allowlisted id');
+  log('extension id:', extId, !EXPECTED_ID ? '(no devExtensionId in config.local.json, allowlist not checked)' : extId === EXPECTED_ID ? '(allowlisted)' : '!! NOT the allowlisted id');
 
   const errors = [];
   const page = await browser.newPage();
