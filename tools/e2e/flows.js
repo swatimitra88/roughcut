@@ -13,7 +13,7 @@ const LOCAL_CONFIG = path.join(EXT, 'config.local.json');
 const EXPECTED_ID = fs.existsSync(LOCAL_CONFIG) ? JSON.parse(fs.readFileSync(LOCAL_CONFIG, 'utf8')).devExtensionId || '' : '';
 
 const VIDEOS = [
-  { id: 'aircAruvnKk', why: 'long (19 min): shows the "counts as 2" cost line' },
+  { id: 'aircAruvnKk', why: 'long (19 min): still 1 credit, since a credit covers up to 31 minutes' },
   { id: 'MUWUHf-rzks', why: 'mid-length: a normal 1-credit video' },
   { id: '9bZkp7q19f0', why: 'short, hugely replayed: heatmap-backed clips, or the paywall' },
   { id: 'rhgwIhB58PA', why: 'fallback to reach the paywall if credits remain' },

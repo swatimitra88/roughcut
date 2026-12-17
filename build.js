@@ -8,7 +8,7 @@ const watch = process.argv.includes('--watch');
 let local = {};
 if (fs.existsSync('config.local.json')) {
   local = JSON.parse(fs.readFileSync('config.local.json', 'utf8'));
-} else {
+} else if (!process.env.GOOGLE_CLIENT_ID) {
   console.warn('No config.local.json: building without a Google client id, so sign-in is off.');
 }
 
@@ -19,7 +19,8 @@ if (fs.existsSync('config.local.json')) {
 function clientId() {
   const id = process.env.GOOGLE_CLIENT_ID ?? local.googleClientId ?? '';
   if (id && !/^[\w-]+\.apps\.googleusercontent\.com$/.test(id)) {
-    console.warn(`config.local.json googleClientId isn't a real client id ("${id}"), so sign-in is off.`);
+    const from = process.env.GOOGLE_CLIENT_ID !== undefined ? 'GOOGLE_CLIENT_ID' : 'config.local.json googleClientId';
+    console.warn(`${from} isn't a real client id ("${id}"), so sign-in is off.`);
     return '';
   }
   return id;

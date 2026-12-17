@@ -1,5 +1,8 @@
 node_modules/
 .wrangler/
-.dev.vars
+.dev.vars*
+.env*
 backups/
 wrangler.toml
+wrangler.toml.*
+roughcut*.sql

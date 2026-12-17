@@ -1,14 +1,13 @@
 {
   "name": "roughcut",
   "version": "1.0.0",
-  "description": "YouTube AI Summarizer Chrome Extension",
+  "private": true,
+  "license": "UNLICENSED",
+  "description": "Roughcut: a Chrome extension that summarizes YouTube videos, splits them into chapters and finds clip moments",
   "scripts": {
     "build": "node build.js",
     "watch": "node build.js --watch",
     "package": "node package.js"
-  },
-  "dependencies": {
-    "@google/generative-ai": "^0.21.0"
   },
   "devDependencies": {
     "esbuild": "^0.24.0",

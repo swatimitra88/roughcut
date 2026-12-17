@@ -7,7 +7,7 @@ Keep this file the single source so the listing and the product never drift.
 
 **Name** (from manifest): Roughcut — AI Video Summaries
 
-**Summary** (from manifest, 125 chars, limit 132): the `description` field in `manifest.json`.
+**Summary** (from manifest, 132 chars, exactly the limit): the `description` field in `manifest.json`.
 
 **Category:** Productivity · **Language:** English
 

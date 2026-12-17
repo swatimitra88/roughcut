@@ -7,6 +7,7 @@ before a release and look at `out/`.
 ```bash
 npm install                      # puppeteer-core is a devDependency
 npx @puppeteer/browsers install chrome@stable --path tools/e2e/browsers
+npm run build                    # always: the local tests leave a stand-in sign-in ID in dist/
 node tools/e2e/flows.js          # ~5 min, spends some of the signed-in account's 5 free credits
 node tools/e2e/recapture.js      # paywall + restored-from-library states, free
 node tools/e2e/seektest.js       # jump-to accuracy on a playable video, free

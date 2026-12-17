@@ -22,7 +22,7 @@ The AI reads the video itself (pictures and sound), so it works on videos with n
 
 It works on public YouTube videos up to 3 hours long. For a longer video it reads the first 3 hours and says so before you pay. It can't read Shorts, live streams, or private or members-only videos.
 
-Every summary you make is saved to your **library**, which opens from Roughcut's icon in Chrome's toolbar. In the library you can search, group videos into collections, save videos to summarize later, combine several summaries into one overview, and export as text or Markdown. Each Google account has its own library. The library stays on the computer where you made it.
+Every summary you make is saved to your **library**, which opens from Roughcut's icon in Chrome's toolbar. In the library you can search, group videos into collections, save videos to summarize later, combine several summaries into one overview, and export as text or Markdown. Each Google account has its own library. The library stays on the computer where you made it, and keeps about 500 summaries: past that, the oldest ones not in a collection are removed. A video you paid for can always be reopened free from the server.
 
 ## Pricing (payments are still in test mode)
 
@@ -59,7 +59,7 @@ Roughcut has three parts, all in this repository:
  Website rough-cut.in: the landing page, terms, refunds and privacy policy
 ```
 
-1. **The extension** (`src/`, `manifest.json`, `popup.html`, `sidebar.css`). It runs in the person's Chrome. It shows the panel on YouTube, keeps each Google account's library in that browser, and talks only to the Roughcut server.
+1. **The extension** (`src/`, `manifest.json`, `popup.html`, `sidebar.css`). It runs in the person's Chrome. It shows the panel on YouTube, keeps each Google account's library in that browser, and talks only to the Roughcut server. Signing in opens Google's own sign-in page.
 2. **The server** (`worker/`). It's a Cloudflare Worker, a small program that runs on Cloudflare's servers. It holds the AI key, so users never need their own. It does four jobs:
    - checks the Google sign-in;
    - measures each video's length to set the price;
@@ -70,11 +70,11 @@ Roughcut has three parts, all in this repository:
 3. **The website** (`site/`), a plain static site on Cloudflare at rough-cut.in.
 
 **Where data is kept**
-- **D1 (Cloudflare's database):** accounts, monthly free credits, which videos each account has paid for, checkouts and purchases.
-- **KV (Cloudflare's simple storage):** the finished summaries.
-- **Dodo Payments:** paid credit balances. The server spends them from Dodo on each video.
+- **D1 (Cloudflare's database):** accounts (each one's email address), the Dodo customer each account is linked to with its plan and renewal date, hashed records of deleted accounts, monthly free credits, which videos each account has paid for, checkouts and purchases, and a cached copy of each paying account's balance.
+- **KV (Cloudflare's simple storage):** the finished summaries, plus short-lived markers the server uses while it works.
+- **Dodo Payments:** paid credit balances. Dodo's figure is the real one: the server spends credits from Dodo on each video.
 
-**No video data is sent.** The extension never downloads or stores video. It sends only the video's ID, its length and YouTube's "most replayed" markers. The server turns the ID into a YouTube link, and Gemini reads the video from YouTube directly.
+**No video data is sent.** The extension never downloads or stores video. For a summary it sends only the video's ID, its length and YouTube's "most replayed" markers. The server turns the ID into a YouTube link, and Gemini reads the video from YouTube directly. Combine is the one exception: it sends the titles, channel names and summaries of the videos you picked, for that one request.
 
 ## What's in this repository
 
@@ -88,11 +88,13 @@ Roughcut has three parts, all in this repository:
 | `worker/` | The server: `src/index.js` (main API), `src/auth.js` (Google sign-in), `src/dodo.js` (payments and credits), `src/dashboard.js` (admin stats page), `schema.sql` and `migrations/` (database tables) |
 | `site/` | The website (`public/`) and its Cloudflare settings |
 | `store/` | The Chrome Web Store listing text, screenshots and promo tile |
-| `tools/local-test/` | Automated browser tests against a stand-in server. Free: nothing reaches Google, the AI or payments. ([README](tools/local-test/README.md)) |
+| `tools/local-test/` | Automated browser tests against a stand-in server. Free: nothing reaches Google sign-in, the AI or payments. `owner-flow.js` does open real YouTube pages. ([README](tools/local-test/README.md)) |
 | `tools/e2e/` | End-to-end run against the real server, with screenshots of every screen. Uses real credits and needs a signed-in Google account. ([README](tools/e2e/README.md)) |
 | `SETUP.md` | The launch checklist: store item, Google sign-in, server secrets, payments, store privacy fields |
 
 ## Running it yourself
+
+These steps are for the owner and people the owner has given permission to. The code is not licensed for other use (see [LICENSE](LICENSE)).
 
 You need Node.js and Google Chrome. The tests and the packaging step assume a Mac. On another system, set `CHROME` to your Chrome path and install `zip`.
 
@@ -120,6 +122,8 @@ A copy you load yourself gets its own extension ID, based on the folder it's in.
 
 **Run the tests** (headless Chrome against a stand-in server; no real sign-in, AI or payment)
 
+The tests rebuild `dist/` with a stand-in sign-in ID. Run `npm run build` again afterwards before loading the folder in Chrome.
+
 ```bash
 node tools/local-test/journeys.js
 node tools/local-test/owner-flow.js
@@ -132,7 +136,7 @@ Run them one at a time.
 
 This needs your own Cloudflare, Google, Gemini and Dodo accounts.
 
-1. Copy `worker/wrangler.example.toml` to `worker/wrangler.toml` and fill in the `<...>` values. Put each secret named in its comments into `worker/.dev.vars`, one `NAME=value` per line. `.dev.vars` is git-ignored too. Never commit it, and never put keys anywhere else in the repository.
+1. Copy `worker/wrangler.example.toml` to `worker/wrangler.toml`, fill in the `<...>` values, and set `GOOGLE_CLIENT_ID` to your Google sign-in client ID (the same value as in `config.local.json`). Put each secret named in its comments into `worker/.dev.vars`, one `NAME=value` per line. `.dev.vars` is git-ignored too. Never commit it, and never put keys anywhere else in the repository.
 2. Create the local database:
 
    ```bash
@@ -164,9 +168,10 @@ This builds the extension and writes `roughcut.zip`, ready to upload to the Chro
 - Store item created and package uploaded.
 - Google sign-in set up.
 - Server and website live.
-- Payments working in test mode.
+- Payments set up in test mode.
 
 **Still to do before launch**
+- Make a test purchase in test mode and check the credits arrive.
 - Switch payments to live mode.
 - Fill in the store's privacy section and reviewer notes.
 - Move Google sign-in from testing to production.
@@ -177,4 +182,4 @@ Details for each are in [SETUP.md](SETUP.md).
 
 ---
 
-Private project. Not affiliated with YouTube or Google.
+Copyright © 2026 Swati Mitra. All rights reserved. The source is here to read; see [LICENSE](LICENSE). Not affiliated with YouTube or Google.

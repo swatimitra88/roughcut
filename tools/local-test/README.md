@@ -2,8 +2,10 @@
 
 Tests the extension's own behaviour (panel, popup, library, sign-in) in the
 Chrome already installed on this Mac, headless, against `fake-server.js`, a
-stand-in for the Roughcut server. Nothing reaches Google, Gemini or Dodo, so a
-run costs nothing.
+stand-in for the Roughcut server. Nothing reaches Google sign-in, Gemini or
+Dodo, so a run costs nothing (owner-flow.js does open real YouTube pages).
+Each run rebuilds `dist/` with a stand-in sign-in ID: run `npm run build`
+afterwards before loading the folder in Chrome or running `tools/e2e/`.
 
 ```bash
 node tools/local-test/owner-flow.js     # accounts, sign-out, expired sign-in (opens real YouTube)

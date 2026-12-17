@@ -19,7 +19,7 @@
 # their old tokens, not them.
 #
 # Their free-video count goes too, because its key holds the raw uid. Signing
-# in again in the same month therefore starts them at 3 free again. Deletion
+# in again in the same month therefore starts them at 5 free again. Deletion
 # is run by hand for one request at a time, so that is not a way to get more.
 set -euo pipefail
 uid="${1:?usage: delete-account.sh <google-uid>}"

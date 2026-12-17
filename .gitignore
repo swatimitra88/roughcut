@@ -9,3 +9,23 @@ sidebar-preview.html
 roughcut.zip
 *.log
 config.local.json
+config.local*
+# Secrets and local environment files
+.env
+.env.*
+.dev.vars*
+.wrangler/
+# Build leftovers (.pkg/ can hold a built copy with the client id)
+.pkg/
+*.zip
+*.crx
+*.pem
+# Database dumps
+backups/
+*.sql.gz
+*.sqlite
+*.sqlite3
+*.db
+# Editors
+.vscode/
+.idea/

@@ -2,7 +2,8 @@
   "name": "roughcut-api",
   "version": "1.0.0",
   "private": true,
-  "description": "Backend for the Roughcut extension \u2014 holds the Gemini key, enforces the free tier, and caches summaries across users.",
+  "license": "UNLICENSED",
+  "description": "Backend for the Roughcut extension — holds the Gemini key, enforces the free tier, and caches summaries across users.",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",

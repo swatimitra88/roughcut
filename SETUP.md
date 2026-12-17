@@ -64,7 +64,7 @@ Edit `wrangler.toml` and list both IDs, comma-separated — the dev one keeps
 working alongside the published one:
 
 ```toml
-ALLOWED_EXTENSION_IDS = "<dev-extension-id>,<published-id>"
+ALLOWED_EXTENSION_IDS = "<dev-extension-id>,<store-item-id>"
 ```
 
 Then deploy, **before** submitting for review:
@@ -345,11 +345,12 @@ a nit. `store/listing.md` has the exact text.
 
 The Submit button stays disabled until the listing has **at least one 1280×800
 (or 640×400) screenshot**. A 440×280 small promo tile is optional but fills the
-card in search results. Both now exist: four 1280×800 frames captured from the
-real extension in `store/screenshots/`, and `store/promo-tile-440x280.png`. The
+card in search results. Both now exist: five 1280×800 frames captured from the
+real extension in `store/screenshots/` (`5-price.jpg` is the same frame as
+`5-price.png`, saved smaller), and `store/promo-tile-440x280.png`. The
 detailed description, single-purpose line and every permission justification are
-in `store/listing.md`, ready to paste; the 125-character summary in
-`manifest.json` is what the dashboard shows as the short one.
+in `store/listing.md`, ready to paste; the 132-character summary in
+`manifest.json` (exactly the store's limit) is what the dashboard shows as the short one.
 
 ### Publishing the site
 
@@ -402,8 +403,8 @@ With the published ID allowlisted and the Worker deployed:
 
 1. Load the unpacked extension, open a YouTube video and press Summarize.
    The panel asks you to sign in; a Google account chooser appears, and after
-   it the summary runs and the panel shows 2 credits left (on an account that has
-   not used any this month). No `FORBIDDEN_ORIGIN`.
+   it the summary runs and the panel shows 4 credits left (5 free a month, minus 1
+   for a video up to 31 minutes, on an account that has not used any this month). No `FORBIDDEN_ORIGIN`.
 2. Click a plan. Dodo's checkout opens without another sign-in, because you
    are already signed in.
 3. Pay with the India test card `4576 2389 1277 1450`, `06/32`, `123`.
@@ -412,8 +413,10 @@ With the published ID allowlisted and the Worker deployed:
    run at all. Check the webhook endpoint registered in *test* mode is
    `/v1/dodo/webhook` too; an earlier draft of this guide gave the wrong path.
 4. Sign in on a **second browser profile** with the same Google account.
-   Confirm the plan is there and that the free count matches the first
-   profile (2 credits left, not a fresh 3). Free credits belong to the
+   Confirm the plan is there and that the free credits match the first
+   profile: in the popup, hover the plan line. It should read "… paid · 4 of 5
+   free this month", not 5 of 5 (the panel shows free and paid added together,
+   for example 24 credits left after Starter). Free credits belong to the
    account, and this is the only way to know that works.
 5. Sign in with a Google account that is **not** the project owner and is not
    listed anywhere in the Cloud console. It must go straight through. An
