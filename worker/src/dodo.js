@@ -119,6 +119,20 @@ export async function getPayment(env, paymentId) {
   return r.status === 200 && r.data && typeof r.data === 'object' ? r.data : null;
 }
 
+// One subscription record, the same object Dodo sends in subscription.*
+// webhooks; null when there is none; { unavailable: true } when Dodo could
+// not be asked.
+export async function getSubscription(env, subscriptionId) {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(subscriptionId || ''))) return null;
+  let r = await call(env, 'GET', `/subscriptions/${subscriptionId}`);
+  if (retryable(r.status)) r = await call(env, 'GET', `/subscriptions/${subscriptionId}`);
+  if (retryable(r.status)) {
+    console.error('dodo subscription lookup unavailable', r.status);
+    return { unavailable: true };
+  }
+  return r.status === 200 && r.data && typeof r.data === 'object' ? r.data : null;
+}
+
 // Where a checkout session stands: { payment_id, payment_status } once the
 // buyer has paid or tried to; null when Dodo says there is no such session;
 // { unavailable: true } when Dodo could not be asked. The backup for a missed

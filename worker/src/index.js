@@ -171,7 +171,7 @@ const SIGNIN_PATHS = new Set([...ANALYZE_PATHS, '/v1/synthesize']);
 // Paying needs a session too.
 const AUTH_PATHS = new Set(['/v1/checkout', '/v1/portal']);
 const ADMIN_PATHS = new Set(['/admin', '/admin/stats', '/admin/count', '/admin/trial', '/admin/dodo-check', '/admin/dodo-lookup',
-  '/admin/unlinked', '/admin/link']);
+  '/admin/unlinked', '/admin/link', '/admin/dismiss']);
 
 const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.round(s) % 60).padStart(2, '0')}`;
 
@@ -225,12 +225,22 @@ export default {
 
     // Server-to-server from Dodo, so it has no extension origin. The signature
     // is its authentication.
-    if (url.pathname === '/v1/dodo/webhook') {
+    // A trailing slash is accepted: pasted into Dodo with one, the address
+    // would otherwise 404 every delivery while looking right.
+    if (url.pathname === '/v1/dodo/webhook' || url.pathname === '/v1/dodo/webhook/') {
       if (request.method !== 'POST') return new Response('Method not allowed', { status: 405 });
       return handleWebhook(request, env);
     }
 
-    if (ADMIN_PATHS.has(url.pathname)) return handleAdmin(request, env, url);
+    if (ADMIN_PATHS.has(url.pathname)) {
+      // The same per-network throttle as the app, so the admin token cannot
+      // be guessed at speed.
+      const ip = request.headers.get('CF-Connecting-IP');
+      if (ip && !await underEdgeLimit(env, 'admin:' + ipBucket(ip))) {
+        return new Response('Too many requests', { status: 429, headers: { 'Retry-After': '60' } });
+      }
+      return handleAdmin(request, env, url);
+    }
 
     if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405, origin, env);
     if (!APP_PATHS.has(url.pathname)) return json({ error: 'NOT_FOUND' }, 404, origin, env);
@@ -1216,7 +1226,15 @@ async function handleCheckout(body, env, origin, who) {
   // Dodo's customer portal, where they see the price before confirming.
   if (who.customer && !dodo.ONE_TIME_PLANS.has(plan)) {
     const cust = await env.DB.prepare('SELECT status FROM customers WHERE customer_id = ?').bind(who.customer).first();
-    if (cust && ['active', 'on_hold', 'past_due'].includes(cust.status)) {
+    if (cust && LIVE_PLAN.includes(cust.status)) {
+      return json({ error: 'ALREADY_SUBSCRIBED' }, 409, origin, env);
+    }
+    // No live plan on record, yet this customer may have bought one whose
+    // subscription events never arrived (why the backup check linked it).
+    // Dodo's own record decides before a second subscription opens.
+    const status = await syncPlan(env, who.customer, who.uid);
+    if (status === 'unavailable') return json({ error: 'BILLING_UNAVAILABLE' }, 503, origin, env);
+    if (status && [...LIVE_PLAN, 'pending'].includes(status)) {
       return json({ error: 'ALREADY_SUBSCRIBED' }, 409, origin, env);
     }
   }
@@ -1252,9 +1270,13 @@ async function handleCheckout(body, env, origin, who) {
     }
   }
 
+  // Per browser and per account: the install id is the client's to choose,
+  // and every open checkout is one the backup check asks Dodo about.
   const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM checkouts WHERE install = ?1 AND created_at > ?2')
     .bind(who.install, now - 86400000).first();
-  if (count && count.n >= CHECKOUTS_PER_INSTALL_PER_DAY) {
+  const byAccount = await env.DB.prepare('SELECT COUNT(*) AS n FROM checkouts WHERE uid = ?1 AND created_at > ?2')
+    .bind(who.uid, now - 86400000).first();
+  if ((count && count.n >= CHECKOUTS_PER_INSTALL_PER_DAY) || (byAccount && byAccount.n >= CHECKOUTS_PER_INSTALL_PER_DAY)) {
     return json({ error: 'RATE_LIMITED' }, 429, origin, env, { 'Retry-After': '3600' });
   }
 
@@ -1371,16 +1393,7 @@ async function handleWebhook(request, env) {
   await noteOps(env, 'webhook_ok', type);
 
   if (type.startsWith('subscription.') && customerId && d.subscription_id) {
-    // Display only. An old subscription's cancellation arriving late must not
-    // overwrite a newer active one, so a row only changes for its own
-    // subscription, for a new active one, or when nothing live is recorded.
-    await env.DB.prepare(
-      `INSERT INTO customers (customer_id, plan, subscription_id, status, renews_at, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-       ON CONFLICT(customer_id) DO UPDATE SET plan = ?2, subscription_id = ?3, status = ?4, renews_at = ?5, updated_at = ?6
-       WHERE customers.subscription_id = ?3 OR ?4 = 'active' OR customers.status NOT IN ('active', 'on_hold', 'past_due')`
-    ).bind(customerId, dodo.planForProduct(env, d.product_id), d.subscription_id,
-      String(d.status || ''), d.next_billing_date || null, Date.now()).run();
+    await recordSubscription(env, customerId, d);
     if (type === 'subscription.failed' || d.status === 'failed') await markCheckoutFailed(env, d.metadata);
   } else if (type === 'payment.succeeded' && (!d.status || d.status === 'succeeded')) {
     if (!customerId) await linkProblem(env, d.payment_id, 'no_customer');
@@ -1408,9 +1421,19 @@ async function linkFromPayment(env, d, customerId, source) {
     ? await env.DB.prepare('SELECT install, uid, session_id FROM checkouts WHERE nonce = ?').bind(nonce).first()
     : null;
   if (!row) {
-    // Renewals and plan changes carry no open checkout: the first purchase
-    // used it up. A buyer some account already follows needs nothing.
-    if (await customerLinked(env, customerId)) return 'already_linked';
+    // This payment was handled before: by an earlier delivery, by the backup
+    // check, or as a second customer. Its outcome stands; a webhook arriving
+    // after the backup check linked it shows the webhook works after all.
+    const done = d.payment_id
+      ? await env.DB.prepare('SELECT 1 FROM purchases WHERE payment_id = ?').bind(d.payment_id).first()
+      : null;
+    if (await customerLinked(env, customerId)) {
+      if (done && source === 'webhook') await noteOps(env, 'purchase_linked', 'webhook');
+      // Renewals and plan changes carry no open checkout either: the first
+      // purchase used it up. A buyer some account already follows needs nothing.
+      return 'already_linked';
+    }
+    if (done) return 'second_customer';
     return linkProblem(env, d.payment_id, tagged ? 'checkout_record_gone' : 'no_checkout_tag');
   }
   // Dodo documents checkout_session_id on the payment object. Whether the
@@ -1448,7 +1471,11 @@ async function linkFromPayment(env, d, customerId, source) {
   // Two first purchases side by side: the credits sit on a second Dodo
   // customer the account does not follow. Counted in stats as stranded, and
   // listed, because only a merge in Dodo can fix it.
-  if (linked === 'second_customer') return linkProblem(env, d.payment_id, 'second_customer');
+  if (linked === 'second_customer') {
+    const prior = await env.DB.prepare('SELECT customer_id FROM links WHERE uid = ?').bind(row.uid).first();
+    return linkProblem(env, d.payment_id, 'second_customer',
+      `the account follows ${prior ? prior.customer_id : 'another customer'}; this payment is on ${customerId}`);
+  }
   await purchaseLinked(env, d.payment_id, source);
   return 'linked';
 }
@@ -1479,17 +1506,32 @@ async function linkProblem(env, paymentId, reason, detail) {
   }
   await env.DB.prepare(
     `INSERT INTO link_problems (payment_id, reason, detail, at) VALUES (?1, ?2, ?3, ?4)
-     ON CONFLICT(payment_id) DO UPDATE SET reason = ?2, detail = ?3, at = ?4`
+     ON CONFLICT(payment_id) DO UPDATE SET reason = ?2, detail = ?3, at = ?4
+     WHERE link_problems.reason != 'second_customer'`
   ).bind(String(paymentId).slice(0, 64), reason, detail || null, Date.now()).run()
     .catch(e => console.error('link problem not recorded', e && e.message));
   return reason;
 }
 
 async function purchaseLinked(env, paymentId, source) {
-  await noteOps(env, 'purchase_linked', source);
-  // The webhook is the normal way in. A purchase found by anything else means
-  // the webhook did not deliver it, which the admin page points out.
-  if (source !== 'webhook') await noteOps(env, 'purchase_linked_without_webhook', source);
+  if (source === 'webhook') {
+    // Written first, so a backup check linking this same payment at the same
+    // moment sees it before its own label could land.
+    await noteOps(env, 'webhook_linked_payment', paymentId);
+    await noteOps(env, 'purchase_linked', source);
+  } else {
+    // The webhook is the normal way in. A purchase found by anything else
+    // means the webhook did not deliver it, which the admin page points out.
+    // The backup check and the webhook can link the same purchase at the same
+    // moment; when the webhook has linked this payment, its label stands.
+    await env.DB.prepare(
+      `INSERT INTO ops_state (key, at, detail, n) VALUES ('purchase_linked', ?1, ?2, 1)
+       ON CONFLICT(key) DO UPDATE SET at = ?1, detail = ?2, n = ops_state.n + 1
+       WHERE NOT EXISTS (SELECT 1 FROM ops_state o WHERE o.key = 'webhook_linked_payment' AND o.detail = ?3)`
+    ).bind(Date.now(), String(source), String(paymentId || '')).run()
+      .catch(e => console.error('ops note failed', 'purchase_linked', e && e.message));
+    await noteOps(env, 'purchase_linked_without_webhook', source);
+  }
   if (paymentId) {
     await env.DB.prepare('DELETE FROM link_problems WHERE payment_id = ?').bind(paymentId).run()
       .catch(e => console.error('link problem not cleared', e && e.message));
@@ -1513,7 +1555,8 @@ const REPAIR_WAITING_WINDOW_MS = 24 * 3600 * 1000;
 // From the cron: often at first, then rarely, and not at all after 3 days.
 // An abandoned checkout is asked about about 37 times in all.
 const REPAIR_CRON_WINDOW_MS = 3 * 86400 * 1000;
-const REPAIR_CRON_PER_RUN = 20;
+// Each one is up to two Dodo calls, after up to 50 refund calls in the same run.
+const REPAIR_CRON_PER_RUN = 10;
 const repairEvery = (ageMs) =>
   ageMs < 3600 * 1000 ? 9 * 60 * 1000 : ageMs < 86400 * 1000 ? 55 * 60 * 1000 : 355 * 60 * 1000;
 
@@ -1528,10 +1571,21 @@ async function repairCheckout(env, row, now, notBefore, source) {
   if (!s || s.unavailable || s.payment_status !== 'succeeded' || !s.payment_id) return null;
   const p = await dodo.getPayment(env, s.payment_id);
   if (!p || p.unavailable || p.status !== 'succeeded') return null;
+  // Refunded or disputed: the owner has already answered this purchase.
+  // Nothing to link and nothing for the admin page; the checkout is closed so
+  // it is not asked about again.
+  if (!linkable(p)) {
+    console.log('paid checkout not linked: refunded or disputed', p.payment_id);
+    await env.DB.prepare('DELETE FROM checkouts WHERE nonce = ?').bind(row.nonce).run();
+    return 'refunded';
+  }
   const customerId = p.customer && p.customer.customer_id;
   if (!customerId) return linkProblem(env, p.payment_id, 'no_customer');
   const r = await linkFromPayment(env, p, customerId, source);
-  if (r === 'linked') console.log('purchase linked without its webhook', source, p.payment_id);
+  if (r === 'linked') {
+    console.log('purchase linked without its webhook', source, p.payment_id);
+    await recordSubscriptionOf(env, p, customerId);
+  }
   return r;
 }
 
@@ -1555,15 +1609,118 @@ async function repairForAccount(env, who) {
 
 // From the cron, for checkouts nobody is watching any more. Two minutes'
 // grace first, so the webhook gets its chance.
+// Only rows that are due are read, so ones that are not cannot take the
+// places. Never-asked first, then the last hour's (a buyer who paid after
+// the first look), then the longest since last asked: older abandoned
+// checkouts wait their turn behind a fresh one, never the other way round.
 async function repairOpenCheckouts(env, now) {
   const { results } = await env.DB.prepare(
-    `SELECT nonce, session_id, created_at, checked_at FROM checkouts
-     WHERE session_id IS NOT NULL AND created_at < ?1 AND created_at > ?2 AND (checked_at IS NULL OR checked_at < ?3)
-     ORDER BY checked_at IS NOT NULL, checked_at LIMIT 100`
-  ).bind(now - 2 * 60 * 1000, now - REPAIR_CRON_WINDOW_MS, now - repairEvery(0)).all();
-  const due = (results || []).filter(r => !r.checked_at || now - r.checked_at >= repairEvery(now - r.created_at))
-    .slice(0, REPAIR_CRON_PER_RUN);
-  for (const row of due) await repairCheckout(env, row, now, now - repairEvery(now - row.created_at), 'backup check');
+    `SELECT nonce, session_id, created_at FROM checkouts
+     WHERE session_id IS NOT NULL AND created_at < ?1 AND created_at > ?2
+       AND (checked_at IS NULL OR checked_at <= ?3 - CASE WHEN ?3 - created_at < 3600000 THEN ?4
+                                                         WHEN ?3 - created_at < 86400000 THEN ?5 ELSE ?6 END)
+     ORDER BY checked_at IS NOT NULL, ?3 - created_at >= 3600000, checked_at, created_at DESC LIMIT ?7`
+  ).bind(now - 2 * 60 * 1000, now - REPAIR_CRON_WINDOW_MS, now,
+    repairEvery(0), repairEvery(3600 * 1000), repairEvery(86400 * 1000), REPAIR_CRON_PER_RUN).all();
+  for (const row of results || []) {
+    await repairCheckout(env, row, now, now - repairEvery(now - row.created_at) + 1, 'backup check');
+  }
+}
+
+// The plan a customer is on, for display, the Manage button and the guard
+// against a second subscription. Written from subscription.* webhooks, and
+// from Dodo's own subscription record when a purchase is linked without its
+// webhook (those events were most likely lost too). An old subscription's
+// cancellation arriving late must not overwrite a newer active one, so a row
+// only changes for its own subscription, for a new active one, or when
+// nothing live is recorded.
+const LIVE_PLAN = ['active', 'on_hold', 'past_due'];
+
+// A snapshot read from Dodo (not a webhook) may be older than a webhook that
+// has already written this subscription's row, so it only fills a row that
+// is missing, still pending, or for another subscription that is not live.
+async function recordSubscription(env, customerId, sub, snapshot = false) {
+  await env.DB.prepare(
+    `INSERT INTO customers (customer_id, plan, subscription_id, status, renews_at, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+     ON CONFLICT(customer_id) DO UPDATE SET plan = ?2, subscription_id = ?3, status = ?4, renews_at = ?5, updated_at = ?6
+     WHERE ${snapshot
+      ? `(customers.subscription_id = ?3 AND customers.status IN ('pending', ''))
+         OR (customers.subscription_id != ?3 AND (?4 = 'active' OR customers.status NOT IN ('active', 'on_hold', 'past_due')))`
+      : `customers.subscription_id = ?3 OR ?4 = 'active' OR customers.status NOT IN ('active', 'on_hold', 'past_due')`}`
+  ).bind(customerId, dodo.planForProduct(env, sub.product_id), sub.subscription_id,
+    String(sub.status || ''), sub.next_billing_date || null, Date.now()).run();
+}
+
+// The plan of a customer whose subscription purchase was linked, read from
+// Dodo's own record and written where nothing newer is. With an account, its
+// own purchases count too: a subscription stranded on a second Dodo customer
+// (two first purchases side by side) still stops a second one, though only
+// the followed customer's row is ever written. Returns the subscription's
+// status, 'unavailable' when Dodo could not be asked, or null when nothing
+// was bought as a subscription.
+async function syncPlan(env, customerId, uid = null) {
+  const bought = await env.DB.prepare(
+    `SELECT customer_id, subscription_id FROM purchases
+     WHERE (customer_id = ?1 OR uid = ?2) AND subscription_id IS NOT NULL ORDER BY created_at DESC LIMIT 1`
+  ).bind(customerId, uid).first().catch(() => null);
+  if (!bought) return null;
+  const sub = await dodo.getSubscription(env, bought.subscription_id);
+  if (!sub) return null;
+  if (sub.unavailable) return 'unavailable';
+  if (bought.customer_id === customerId) {
+    await recordSubscription(env, customerId, sub, true)
+      .catch(e => console.error('plan not recorded', e && e.message));
+  }
+  return String(sub.status || '');
+}
+
+// Subscriptions linked in the last three days that still have no plan on
+// record (their events never came, or Dodo said pending when the purchase
+// was linked): asked again every 10 minutes until Dodo's answer is written.
+async function repairPlans(env, now) {
+  // Each customer's latest subscription purchase, newest first, when the
+  // plan on record is missing, still pending, or an older one that has ended
+  // (a returning subscriber's new plan).
+  const { results } = await env.DB.prepare(
+    `SELECT p.customer_id FROM purchases p LEFT JOIN customers c ON c.customer_id = p.customer_id
+     WHERE p.subscription_id IS NOT NULL AND p.created_at > ?1 AND p.created_at < ?2
+       AND p.created_at = (SELECT MAX(q.created_at) FROM purchases q WHERE q.customer_id = p.customer_id AND q.subscription_id IS NOT NULL)
+       AND (c.customer_id IS NULL
+         OR (c.subscription_id = p.subscription_id AND c.status IN ('pending', ''))
+         OR (c.subscription_id IS NOT p.subscription_id AND c.status NOT IN ('active', 'on_hold', 'past_due')))
+     ORDER BY p.created_at DESC LIMIT 5`
+  ).bind(now - REPAIR_CRON_WINDOW_MS, now - 2 * 60 * 1000).all();
+  for (const r of results || []) await syncPlan(env, r.customer_id);
+}
+
+// After a link made without the webhook: the plan record the lost
+// subscription events would have written. Read only at Dodo. If Dodo cannot
+// be asked, or says pending, repairPlans asks again from the cron.
+async function recordSubscriptionOf(env, payment, customerId) {
+  if (!payment.subscription_id) return;
+  const sub = await dodo.getSubscription(env, payment.subscription_id);
+  if (!sub || sub.unavailable || !sub.subscription_id) {
+    console.error('plan not recorded after link', payment.subscription_id, sub && sub.unavailable ? 'unavailable' : 'not found');
+    return;
+  }
+  await recordSubscription(env, customerId, sub, true)
+    .catch(e => console.error('plan not recorded after link', e && e.message));
+}
+
+// Fully refunded or disputed money is not linked by anything but the webhook
+// that saw the payment go through: a full refund is the owner's answer to a
+// purchase that never arrived, and the credits must not then arrive as well.
+// A partial refund (goodwill, a price difference) leaves a purchase that is
+// still owed its credits. Dodo keeps a refunded payment at status 'succeeded'
+// and says so in refund_status ('partial' or 'full') and disputes.
+function linkable(p) {
+  if (!p || p.status !== 'succeeded') return false;
+  if (p.refund_status === 'full') return false;
+  const open = (p.disputes || []).some(x => !/won|cancelled/.test(String((x && x.dispute_status) || '')));
+  if (open) return false;
+  if (p.dispute_status && !/won|cancelled/.test(String(p.dispute_status))) return false;
+  return true;
 }
 
 async function markCheckoutFailed(env, metadata) {
@@ -1586,6 +1743,8 @@ async function maintenance(env) {
   // its last chances here.
   await repairOpenCheckouts(env, now)
     .catch(e => console.error('purchase backup check failed', e && e.message));
+  await repairPlans(env, now)
+    .catch(e => console.error('plan backup check failed', e && e.message));
   // One small row per checkout, and the successful ones are deleted as they
   // link, so holding the rest for a month costs nothing and outlasts any
   // plausible webhook retry window. At two days a late delivery found no row
@@ -1927,11 +2086,11 @@ function readUsage(data, meter) {
 async function handleAdmin(request, env, url) {
   // Only linking a payment changes anything, so only it is a POST: a link
   // preview or a prefetch of an admin URL can never trigger it.
-  const method = url.pathname === '/admin/link' ? 'POST' : 'GET';
+  const method = url.pathname === '/admin/link' || url.pathname === '/admin/dismiss' ? 'POST' : 'GET';
   if (request.method !== method) return new Response('Method not allowed', { status: 405 });
   const token = env.ADMIN_TOKEN;
   // No secret configured means no admin surface at all, rather than an open one.
-  if (!token || url.searchParams.get('k') !== token) {
+  if (!token || !sameSecret(url.searchParams.get('k') || '', token)) {
     return new Response('Not found', { status: 404 });
   }
   const jsonRes = (obj, status = 200) => new Response(JSON.stringify(obj, null, 1),
@@ -1947,10 +2106,25 @@ async function handleAdmin(request, env, url) {
     case '/admin/unlinked':
       return jsonRes(await unlinkedPayments(env));
     case '/admin/link': {
+      // Linking moves a customer's credits, so a short admin password, which
+      // was enough to read stats, is not enough for this.
+      if (token.length < 24) {
+        return jsonRes({ ok: false, reason: 'the admin password is too short to link payments (24 characters at least). Make a new one with `openssl rand -hex 24` (letters and digits only, safe in the address) and set it with `npx wrangler secret put ADMIN_TOKEN` — LAUNCH-CHECKLIST S0' }, 403);
+      }
       const pay = url.searchParams.get('pay') || '';
       if (!/^pay_[A-Za-z0-9]+$/.test(pay)) return jsonRes({ ok: false, reason: 'bad payment id' }, 400);
-      const r = await adminLink(env, pay, url.searchParams.get('email') || '', url.searchParams.get('force') === '1');
+      const r = await adminLink(env, pay, url.searchParams.get('email') || '', url.searchParams.get('force') || '');
       return jsonRes(r, r.ok ? 200 : 409);
+    }
+    // Takes a payment off the "could not be linked" list once it has been
+    // dealt with some other way (refunded, merged at Dodo, a test purchase).
+    // The reason is kept, so "Paid but not linked" still explains the payment
+    // while Dodo lists it. Changes nothing at Dodo or in any account.
+    case '/admin/dismiss': {
+      const pay = url.searchParams.get('pay') || '';
+      if (!/^pay_[A-Za-z0-9]+$/.test(pay)) return jsonRes({ ok: false, reason: 'bad payment id' }, 400);
+      await env.DB.prepare('UPDATE link_problems SET dismissed_at = ? WHERE payment_id = ?').bind(Date.now(), pay).run();
+      return jsonRes({ ok: true });
     }
     // Read-only look at one subscription or payment, to see why a checkout
     // failed. Only these two id shapes, only GET — never a passthrough.
@@ -2081,27 +2255,49 @@ async function dodoCheck(env, webhookUrl) {
 // and the buyer got nothing. Read by content, every time: which endpoint
 // points here, whether it is on, and which events it is sent.
 async function webhookCheck(env, webhookUrl, problems) {
+  // Built from the host alone, so opening this page over http:// still
+  // expects the https address Dodo must use.
+  const host = new URL(webhookUrl).hostname.toLowerCase();
+  webhookUrl = `https://${host}/v1/dodo/webhook`;
   const out = { url: webhookUrl, endpoints: [], notes: [] };
   if (!env.DODO_WEBHOOK_SECRET) problems.push('webhook signing secret is not set — run: npx wrangler secret put DODO_WEBHOOK_SECRET');
   const listed = await dodo.listWebhooks(env);
   if (!listed.endpoints) {
     problems.push(`webhooks: Dodo would not list them (HTTP ${listed.status}) — check Developer → Webhooks by hand: one endpoint at ${webhookUrl}, enabled, with the ${dodo.WEBHOOK_EVENTS.length} events in SETUP.md section 6`);
   } else {
-    const same = (u) => String(u || '').replace(/\/+$/, '') === webhookUrl;
-    const ours = listed.endpoints.filter(e => same(e.url));
+    const parse = (u) => { try { return new URL(String(u || '')); } catch { return null; } };
+    // Ours means it reaches this Worker; how exactly it is written is
+    // checked below, one plain problem per difference.
+    const onHost = (u) => { const x = parse(u); return Boolean(x && x.hostname.toLowerCase() === host); };
+    // The path the server answers, with or without one slash at the end.
+    const rightPath = (u) => parse(u).pathname.replace(/\/$/, '') === '/v1/dodo/webhook';
+    const ours = listed.endpoints.filter(e => onHost(e.url) && rightPath(e.url));
+    const wrongPath = listed.endpoints.filter(e => onHost(e.url) && !rightPath(e.url));
     for (const e of listed.endpoints) {
       const events = Array.isArray(e.filter_types) ? e.filter_types : [];
       out.endpoints.push({ id: e.id, url: e.url, disabled: Boolean(e.disabled), events: events.length,
-        missing: same(e.url) && events.length ? dodo.WEBHOOK_EVENTS.filter(t => !events.includes(t)) : [] });
-      if (!same(e.url)) out.notes.push(`another endpoint sends to ${e.url} — delete it if nothing uses it`);
+        missing: ours.includes(e) && events.length ? dodo.WEBHOOK_EVENTS.filter(t => !events.includes(t)) : [] });
+      if (!onHost(e.url)) out.notes.push(`another endpoint sends to ${e.url} — delete it if nothing uses it`);
+    }
+    // An endpoint on this server at a path it does not answer gets 404 for
+    // every delivery. Beside a right one it is a leftover to delete; alone it
+    // is the endpoint, with the address mistyped.
+    for (const e of wrongPath) {
+      const path = parse(e.url).pathname;
+      if (ours.length) out.notes.push(`the endpoint ${e.id} sends to ${path}, which does not exist (every delivery gets 404) — delete it in Dodo; keep ${ours.map(x => x.id).join(', ')}, which send${ours.length > 1 ? '' : 's'} to the right address`);
+      else problems.push(`webhooks: the endpoint ${e.id} sends to ${path}, which does not exist — change its address to ${webhookUrl}, or every delivery gets 404 and buyers get nothing`);
     }
     if (!ours.length) {
-      problems.push(`webhooks: no endpoint sends to ${webhookUrl} — Dodo takes payments and the buyers get nothing`);
+      if (!wrongPath.length) problems.push(`webhooks: no endpoint sends to ${webhookUrl} — Dodo takes payments and the buyers get nothing`);
     } else {
-      if (ours.length > 1) problems.push(`webhooks: ${ours.length} endpoints send to ${webhookUrl} — keep one; each has its own signing secret and the server holds only one`);
+      if (ours.length > 1) problems.push(`webhooks: ${ours.length} endpoints (${ours.map(x => x.id).join(', ')}) send to ${webhookUrl} — each has its own signing secret and the server holds only one. Keep one (an enabled one), delete the others, then copy the kept endpoint's Signing secret from Dodo and run npx wrangler secret put DODO_WEBHOOK_SECRET again`);
       for (const e of ours) {
         const events = Array.isArray(e.filter_types) ? e.filter_types : [];
-        if (e.disabled) problems.push(`webhooks: the endpoint ${e.id} is disabled — enable it, or Dodo sends nothing`);
+        const u = parse(e.url);
+        if (u.protocol !== 'https:') problems.push(`webhooks: the endpoint ${e.id} uses ${u.protocol.replace(':', '')} — change the address to start with https://`);
+        if (u.search) out.notes.push(`the endpoint ${e.id} address has "${u.search}" at the end — harmless, but not needed`);
+        // Beside an enabled one, a disabled duplicate is covered by "keep one".
+        if (e.disabled && !(ours.length > 1 && ours.some(x => !x.disabled))) problems.push(`webhooks: the endpoint ${e.id} is disabled — enable it, or Dodo sends nothing`);
         if (!events.length) {
           out.notes.push(`the endpoint ${e.id} has no event list, which Dodo may treat as "send everything" — tick the ${dodo.WEBHOOK_EVENTS.length} events in SETUP.md section 6 so it is certain`);
           continue;
@@ -2133,6 +2329,8 @@ async function unlinkedPayments(env) {
   const out = [];
   for (const p of listed.items) {
     const customerId = p.customer && p.customer.customer_id;
+    // Refunded or disputed: dealt with already, nothing to link.
+    if (!linkable(p)) continue;
     if (!customerId || await customerLinked(env, customerId)) continue;
     const nonce = p.metadata && typeof p.metadata.rc === 'string' ? p.metadata.rc : null;
     const row = nonce && /^[a-f0-9]{32}$/.test(nonce)
@@ -2140,8 +2338,21 @@ async function unlinkedPayments(env) {
         'SELECT c.session_id, a.email FROM checkouts c LEFT JOIN accounts a ON a.uid = c.uid WHERE c.nonce = ?'
       ).bind(nonce).first()
       : null;
-    const problem = await env.DB.prepare('SELECT reason, at FROM link_problems WHERE payment_id = ?')
+    const problem = await env.DB.prepare('SELECT reason, detail, at FROM link_problems WHERE payment_id = ?')
       .bind(p.payment_id).first().catch(() => null);
+    // Handled, but its customer is not the one the account follows: two first
+    // purchases side by side, whether or not its line above was dismissed.
+    let reason = problem ? LINK_REASONS[problem.reason] || problem.reason : null;
+    let detail = problem ? problem.detail : null;
+    if (!problem) {
+      const seen = await env.DB.prepare(
+        'SELECT l.customer_id FROM purchases p LEFT JOIN links l ON l.uid = p.uid WHERE p.payment_id = ?'
+      ).bind(p.payment_id).first().catch(() => null);
+      if (seen) {
+        reason = LINK_REASONS.second_customer;
+        detail = `the account follows ${seen.customer_id || 'another customer'}; this payment is on ${customerId}`;
+      }
+    }
     out.push({
       payment: p.payment_id, at: p.created_at, amount: (p.total_amount || 0) / 100, currency: p.currency,
       buyerEmail: (p.customer && p.customer.email) || null,
@@ -2149,7 +2360,10 @@ async function unlinkedPayments(env) {
       // works only when this is set and the checkout session matches.
       checkoutAccount: row ? row.email || '(account without an email)' : null,
       sessionMatches: row ? row.session_id === p.checkout_session_id : null,
-      problem: problem ? LINK_REASONS[problem.reason] || problem.reason : null,
+      problem: reason,
+      detail,
+      refund: p.refund_status || null,
+      subscription: Boolean(p.subscription_id),
     });
   }
   return { ok: true, since: new Date(since).toISOString(), payments: out };
@@ -2168,6 +2382,7 @@ async function adminLink(env, paymentId, email, force) {
   if (!p) return { ok: false, reason: 'Dodo has no such payment in this mode' };
   if (p.unavailable) return { ok: false, reason: 'Dodo could not be asked — try again in a minute' };
   if (p.status !== 'succeeded') return { ok: false, reason: `the payment is ${p.status || 'not finished'}, not succeeded` };
+  if (!linkable(p)) return { ok: false, reason: LINK_REASONS.refunded };
   const customerId = p.customer && p.customer.customer_id;
   if (!customerId) return { ok: false, reason: 'the payment names no customer' };
   const already = await env.DB.prepare('SELECT a.email FROM links l LEFT JOIN accounts a ON a.uid = l.uid WHERE l.customer_id = ?')
@@ -2176,16 +2391,33 @@ async function adminLink(env, paymentId, email, force) {
 
   if (!email) {
     const r = await linkFromPayment(env, p, customerId, 'admin');
-    if (r === 'linked') return { ok: true, linked: true };
+    if (r === 'linked') {
+      await recordSubscriptionOf(env, p, customerId);
+      return { ok: true, linked: true };
+    }
     return { ok: false, reason: LINK_REASONS[r] || r };
   }
   const want = String(email).trim().toLowerCase();
-  const acct = await env.DB.prepare('SELECT uid, email FROM accounts WHERE lower(email) = ?').bind(want).first();
-  if (!acct) return { ok: false, reason: `no Roughcut account has signed in as ${want}` };
+  const { results: accts } = await env.DB.prepare('SELECT uid, email FROM accounts WHERE lower(email) = ? LIMIT 3').bind(want).all();
+  if (!accts || !accts.length) return { ok: false, reason: `no Roughcut account has signed in as ${want}` };
+  // An address that moved to another Google account leaves two rows. Which
+  // one the customer uses today cannot be told from here, and a wrong guess
+  // gives their credits to someone else.
+  if (accts.length > 1) {
+    return { ok: false, reason: `${accts.length} Roughcut accounts have signed in as ${want}, so this page cannot tell which one is the customer's. Nothing was linked. Refund this payment in Dodo and ask the customer to buy again from Roughcut while signed in with the Google account they use now. If it is a Starter, Pro or Max payment, also cancel its subscription in Dodo (Subscriptions → that subscription → Cancel), or it renews next month` };
+  }
+  const acct = accts[0];
   const prior = await env.DB.prepare('SELECT customer_id FROM links WHERE uid = ?').bind(acct.uid).first();
-  if (prior) return { ok: false, reason: 'that account already follows another Dodo customer — the two need merging in Dodo, which this cannot do' };
+  if (prior) {
+    // Recorded like two first purchases side by side, so the row and its
+    // line show both customer ids and keep the reason after Dismiss.
+    await linkProblem(env, p.payment_id, 'second_customer', `the account follows ${prior.customer_id}; this payment is on ${customerId}`);
+    return { ok: false, reason: `${LINK_REASONS.second_customer}. The account follows ${prior.customer_id}; this payment is on ${customerId}` };
+  }
   const buyer = String((p.customer && p.customer.email) || '').trim().toLowerCase();
-  if (buyer !== want && !force) {
+  // "Link anyway" names the email it was shown for, so a changed email is
+  // checked again rather than waved through.
+  if (buyer !== want && String(force).trim().toLowerCase() !== want) {
     return { ok: false, needsForce: true,
       reason: `the payment was made as ${buyer || 'no email'}, not ${want}. Link anyway only if the customer wrote from ${want} with this payment's receipt` };
   }
@@ -2198,6 +2430,7 @@ async function adminLink(env, paymentId, email, force) {
     await env.DB.prepare('DELETE FROM checkouts WHERE nonce = ?').bind(nonce).run();
   }
   await purchaseLinked(env, p.payment_id, 'admin');
+  await recordSubscriptionOf(env, p, customerId);
   return { ok: true, linked: true, account: acct.email };
 }
 
@@ -2209,7 +2442,8 @@ const LINK_REASONS = {
   checkout_record_gone: 'the checkout record is gone (kept 30 days) — link it by the customer\'s email',
   checkout_session_mismatch: 'the payment went through a different checkout than the one Roughcut opened — link it by email only after checking with the customer',
   checkout_without_account: 'the checkout has no account — link it by the customer\'s email',
-  second_customer: 'the account already follows another Dodo customer — the two need merging in Dodo',
+  second_customer: 'the account already follows another Dodo customer — ask Dodo support to merge the two customers (both ids are shown with it). It stays under "Paid but not linked" until they do',
+  refunded: 'the payment was refunded or disputed — nothing to link',
   unavailable: 'Dodo could not be asked — try again in a minute',
 };
 
@@ -2255,7 +2489,7 @@ async function statsJson(env) {
 // accounts, and which ones did not. Nulls until migrations/0010 has run.
 async function paymentHealth(env) {
   const [problems, open] = await Promise.all([
-    env.DB.prepare('SELECT payment_id, reason, at FROM link_problems ORDER BY at DESC LIMIT 50').all().catch(() => null),
+    env.DB.prepare('SELECT payment_id, reason, detail, at FROM link_problems WHERE dismissed_at IS NULL ORDER BY at DESC LIMIT 50').all().catch(() => null),
     env.DB.prepare('SELECT COUNT(*) AS n FROM checkouts WHERE session_id IS NOT NULL AND created_at > ?')
       .bind(Date.now() - 86400000).first().catch(() => null),
   ]);
@@ -2266,7 +2500,8 @@ async function paymentHealth(env) {
     lastLinked: await opsRow(env, 'purchase_linked'),
     lastLinkedWithoutWebhook: await opsRow(env, 'purchase_linked_without_webhook'),
     problems: problems ? (problems.results || []).map(r => ({
-      payment: r.payment_id, reason: LINK_REASONS[r.reason] || r.reason, at: new Date(r.at).toISOString() })) : [],
+      payment: r.payment_id, reason: LINK_REASONS[r.reason] || r.reason, detail: r.detail || null,
+      at: new Date(r.at).toISOString() })) : [],
     openCheckouts24h: open ? open.n : null,
   };
 }
@@ -2410,6 +2645,15 @@ function allowlist(env) {
 
 function allowedOrigin(origin, env) {
   return allowlist(env).includes(origin);
+}
+
+// Compares the admin password without leaking, through timing, how much of
+// a guess was right.
+function sameSecret(a, b) {
+  const x = new TextEncoder().encode(String(a)), y = new TextEncoder().encode(String(b));
+  let diff = x.length ^ y.length;
+  for (let i = 0; i < Math.max(x.length, y.length); i++) diff |= (x[i] || 0) ^ (y[i] || 0);
+  return diff === 0;
 }
 
 // Unsalted on purpose: the Worker and the operator's shell script must both be

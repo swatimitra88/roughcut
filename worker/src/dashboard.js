@@ -103,19 +103,38 @@ function paintHooks(p) {
   ];
   let warn = false;
   if (p.lastLinked && p.lastLinked.what !== 'webhook' && p.lastLinked.what !== 'admin') {
-    warn = true;
-    bits.push('<span class="note">The last purchase was found by the backup check, not the webhook: the webhook may not be delivering. Run the setup check above and look at Dodo → Webhooks → Logs.</span>');
+    // The backup check can beat a working webhook by a few seconds; the
+    // webhook then corrects this line. Only a label that stays is a problem.
+    if (Date.now() - Date.parse(p.lastLinked.at) > 10 * 60000) {
+      warn = true;
+      bits.push('<span class="note">The last purchase was found by the backup check, not the webhook: the webhook may not be delivering. Run the setup check above and look at Dodo → Webhooks → Logs.</span>');
+    } else {
+      bits.push('<span class="note">Found by the backup check moments ago. If the webhook works it arrives within a few minutes and this line changes to "by webhook".</span>');
+    }
   }
   if (p.lastOtherBusiness) {
-    warn = true;
-    bits.push('<span class="note">Webhooks signed for another Dodo business arrived ' + ago(p.lastOtherBusiness.at) + ': a test secret in live, or the other way round.</span>');
+    // Only a fault while it is the latest word from Dodo: once this
+    // business's own webhooks arrive after it, the secret has been fixed.
+    const at = Date.parse(p.lastOtherBusiness.at);
+    if (!p.lastWebhook || at >= Date.parse(p.lastWebhook.at)) {
+      warn = true;
+      bits.push('<span class="note">Webhooks signed for another Dodo business arrived ' + ago(p.lastOtherBusiness.at) + ': a test secret in live, or the other way round. Check DODO_WEBHOOK_SECRET and DODO_BUSINESS_ID.</span>');
+    } else if (Date.now() - at < 7 * 86400000) {
+      bits.push('<span class="note">Webhooks for another Dodo business arrived ' + ago(p.lastOtherBusiness.at) + '; this business&#39;s own have arrived since, so it looks fixed.</span>');
+    }
   }
   if (p.problems.length) {
     warn = true;
-    bits.push('Payments that could not be linked automatically:' + list(p.problems.map(x => x.payment + ' · ' + ago(x.at) + ' · ' + x.reason)));
+    bits.push('Payments that could not be linked automatically (press Dismiss once one is dealt with):<ul>' +
+      p.problems.map(x => '<li data-pay="' + esc(x.payment) + '">' + esc(x.payment + ' · ' + ago(x.at) + ' · ' + x.reason) +
+        (x.detail ? '<br><span class="note">' + esc(x.detail) + '</span>' : '') +
+        ' <button class="act dismiss" type="button">Dismiss</button></li>').join('') + '</ul>');
   }
-  setLine('pay-hooks', warn ? 'bad' : 'good',
-    '<b class="h">Webhooks and purchases: ' + (warn ? 'needs a look' : 'working') + '</b><br>' + bits.join('<br>'));
+  // Nothing has arrived yet: not a fault before the first sale, but not
+  // proof the webhook works either.
+  const none = !p.lastWebhook && !warn;
+  setLine('pay-hooks', warn ? 'bad' : none ? '' : 'good',
+    '<b class="h">Webhooks and purchases: ' + (warn ? 'needs a look' : none ? 'no webhook has arrived yet' : 'working') + '</b><br>' + bits.join('<br>'));
 }
 
 function paintUnlinked() {
@@ -126,31 +145,53 @@ function paintUnlinked() {
       'Press Link. If it says to, type the customer&#39;s Google email and press Link again.' +
       '<div class="tbl"><table class="paid"><thead><tr><th>Paid</th><th>Amount</th><th>Paid as</th><th>Checkout opened by</th><th>Why not linked</th><th></th></tr></thead><tbody>' +
       d.payments.map(p => '<tr data-pay="' + esc(p.payment) + '"><td>' + esc(ago(p.at)) + '<br><span class="note">' + esc(p.payment) + '</span></td><td>' +
-        esc(p.amount + ' ' + (p.currency || '')) + '</td><td>' + esc(p.buyerEmail || '—') + '</td><td>' + esc(p.checkoutAccount || '—') +
-        '</td><td>' + esc(p.problem || 'not seen by the server') + '</td><td><input class="em" type="email" placeholder="Google email (if asked)" aria-label="Customer Google email">' +
+        esc(p.amount + ' ' + (p.currency || '')) + (p.subscription ? '<br><span class="note">subscription</span>' : '') +
+        (p.refund ? '<br><span class="note">' + esc(p.refund) + ' refund</span>' : '') +
+        '</td><td>' + esc(p.buyerEmail || '—') + '</td><td>' + esc(p.checkoutAccount || '—') +
+        '</td><td>' + esc(p.problem || 'not seen by the server') + (p.detail ? '<br><span class="note">' + esc(p.detail) + '</span>' : '') + '</td><td><input class="em" type="email" placeholder="Google email (if asked)" aria-label="Customer Google email">' +
         ' <button class="act" type="button">Link</button><div class="note out"></div></td></tr>').join('') +
       '</tbody></table></div>');
   }).catch(e => setLine('pay-unlinked', 'bad', '<b class="h">Paid but not linked: could not load</b> (' + esc(e) + ')'));
 }
 
+// A changed email is a new question: "Link anyway" was only for the one
+// the warning named.
+document.addEventListener('input', ev => {
+  const tr = ev.target.closest && ev.target.closest('tr[data-pay]');
+  if (!tr) return;
+  const btn = tr.querySelector('button.act');
+  delete btn.dataset.force;
+  btn.textContent = 'Link';
+  tr.querySelector('.out').textContent = '';
+});
+
 document.addEventListener('click', ev => {
+  const dis = ev.target.closest('button.dismiss');
+  if (dis) {
+    const li = dis.closest('li');
+    if (!confirm('Take payment ' + li.dataset.pay + ' off this list? Do this only once it has been dealt with (refunded, merged at Dodo, or a test purchase). Nothing changes at Dodo or in any account.')) return;
+    dis.disabled = true;
+    api('/admin/dismiss?pay=' + encodeURIComponent(li.dataset.pay), { method: 'POST' })
+      .then(() => li.remove()).catch(e => { dis.disabled = false; dis.textContent = 'Failed (' + e + ')'; });
+    return;
+  }
   const btn = ev.target.closest('button.act');
   if (!btn) return;
   const tr = btn.closest('tr');
   const pay = tr.dataset.pay;
   const email = tr.querySelector('input.em').value.trim();
   const out = tr.querySelector('.out');
-  const force = btn.dataset.force === '1';
+  const force = btn.dataset.force === email ? email : '';
   const msg = email
     ? 'Link payment ' + pay + ' to the Roughcut account ' + email + '? Their credits will show in that account.'
     : 'Link payment ' + pay + ' to the account that opened its checkout?';
   if (!confirm(msg)) return;
   btn.disabled = true;
-  api('/admin/link?pay=' + encodeURIComponent(pay) + (email ? '&email=' + encodeURIComponent(email) : '') + (force ? '&force=1' : ''), { method: 'POST' })
+  api('/admin/link?pay=' + encodeURIComponent(pay) + (email ? '&email=' + encodeURIComponent(email) : '') + (force ? '&force=' + encodeURIComponent(force) : ''), { method: 'POST' })
     .then(r => {
       if (r.ok) { out.textContent = r.already ? 'Already linked' + (r.account ? ' to ' + r.account : '') : 'Linked' + (r.account ? ' to ' + r.account : '') + '. The customer sees it the next time the popup or panel opens.'; return; }
       out.textContent = r.reason;
-      if (r.needsForce) { btn.dataset.force = '1'; btn.textContent = 'Link anyway'; }
+      if (r.needsForce) { btn.dataset.force = email; btn.textContent = 'Link anyway'; }
     })
     .catch(e => { out.textContent = 'Failed (' + e + ')'; })
     .finally(() => { btn.disabled = false; });

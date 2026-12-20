@@ -11,17 +11,20 @@ How-to for each step is in [SETUP.md](SETUP.md); this file only says what to
 check and what passing looks like.
 
 The admin page is `https://roughcut-api.roughcut-aria.workers.dev/admin?k=<ADMIN_TOKEN>`.
-Treat that address like a password.
+Treat that address like a password: its Link button moves a customer's
+credits. Crop the address bar out of every proof screenshot.
 
 ## Before you submit to the Chrome Web Store
 
 | # | Check | Where | Passes when | Proof to keep | Who | Date |
 |---|---|---|---|---|---|---|
-| S1 | Server is the current version | Terminal: `npx wrangler deployments list` in `worker/` | The newest deployment is the one made after the last commit to `worker/` | The version id | You | |
+| S0 | Admin password is strong | Terminal, in `worker/`: `openssl rand -hex 24` prints a new password (letters and digits only, safe in a web address). Save it in your password manager, then run `npx wrangler secret put ADMIN_TOKEN` and paste it | Set once from that command; the old admin address stops working and the new one opens the page | Nothing (never screenshot it) | You | |
+| S1 | Server is the current version | Terminal: `npx wrangler deploy` in `worker/` after the last change there | The deploy prints a version id, and the admin page shows a **Payments** section | The version id | You | |
+| S1b | Cloudflare plan | Cloudflare → Workers & Pages → Plans | Workers Paid ($5 a month). The Free plan's limits (subrequests per run, database reads per day) can stop long videos and the 10-minute job | Screenshot | You | |
 | S2 | Database steps applied | Admin page, Payments | No line says *Payment tracking is not set up yet* (0010 applied; 0007–0009 already are) | Screenshot | You | |
 | S3 | Payment setup, test mode | Admin page → Payments → Setup check | *Setup check (test mode): nothing to fix* | Screenshot | You | |
 | S4 | Webhook events, test mode | Dodo (test) → Developer → Webhooks → the endpoint | Address ends in `/v1/dodo/webhook`, enabled, 27 events ticked (list in SETUP section 6) | Screenshot of the event list | You | 20 Dec 2026 (ticked) |
-| S5 | A test purchase reaches the account | Panel + admin page | Within a minute the panel shows the plan's credits without a reload; admin shows *Last purchase linked … (by webhook)* | Popup screenshot + admin screenshot | You | |
+| S5 | A test purchase reaches the account | Panel + admin page | Within a minute the panel shows the plan's credits without a reload; within a few minutes admin shows *Last purchase linked … (by webhook)* | Popup screenshot + admin screenshot | You | |
 | S6 | One summary works on the live server | YouTube, a short public video you have not used | The summary shows and the credit count drops by 1 | Screenshot | You | |
 | S7 | Sign-in works for someone who isn't you | A Google account not listed in the Cloud console | No "Access blocked", no unverified-app warning; consent screen says Roughcut | Screenshot | You | |
 | S8 | Google sign-in is in production | Google Auth Platform → Audience | Publishing status *In production* | Screenshot | You | |
@@ -48,18 +51,18 @@ until all of them pass.
 | L4 | Live secrets | Terminal | `npx wrangler secret put DODO_API_KEY` and `DODO_WEBHOOK_SECRET` done with the **live** values, then deployed | The deploy's version id | You | |
 | L5 | Live webhook endpoint | Dodo (live) → Developer → Webhooks | One endpoint at `…/v1/dodo/webhook`, enabled, the same 27 events | Screenshot of the event list | You | |
 | L6 | Payment setup, live mode | Admin page → Payments → Setup check | *Setup check (live mode): nothing to fix* | Screenshot | You | |
-| L7 | A real purchase reaches the account | Buy the Pack with a real card on a second Google account | Within a minute the panel shows the Pack's credits; admin shows *Last webhook … just now* and *Last purchase linked … (by webhook)* | Screenshots + the receipt email | You | |
+| L7 | A real purchase reaches the account | Buy the Pack with a real card on a second Google account | Within a minute the panel shows the Pack's credits; within a few minutes admin shows *Last webhook* minutes ago at most and *Last purchase linked … (by webhook)* | Screenshots + the receipt email | You | |
 | L8 | The real purchase runs a video | Same account | One summary runs and the count drops | Screenshot | You | |
 | L9 | Refund works | Dodo (live) → the payment → Refund | Refund succeeds; write down what happened to the credits | Screenshot + a note here | You | |
-| L10 | Nothing stuck | Admin page → Payments | *Paid but not linked: none*; no *could not be linked* lines | Screenshot | You | |
+| L10 | Nothing stuck | Admin page → Payments | *Paid but not linked: none*; no *could not be linked* lines left (press **Dismiss** on test-mode ones and on any dealt with; a two-customer payment leaves only after Dodo merges them; a refunded subscription payment needs its subscription cancelled in Dodo too) | Screenshot | You | |
 | L11 | Site sends people to the store | rough-cut.in | *Add to Chrome* opens the Roughcut item page | Screenshot | You + Claude | |
 | L12 | Publish | Developer Dashboard | Only now: press Publish | — | You | |
 
 ## If something fails
 
 - **S5 or L7 fails** (credits don't show): open the admin page. *Found by the
-  backup check* means the webhook did not deliver, so read Dodo → Developer →
-  Webhooks → Logs. *Paid but not linked* lists the payment with a **Link**
+  backup check* still there ten minutes after the purchase means the webhook
+  did not deliver, so read Dodo → Developer → Webhooks → Logs. *Paid but not linked* lists the payment with a **Link**
   button. SETUP.md → *Customer paid, still shows Free* has the steps.
 - **S3, S6 or L6 lists problems**: each line says what to change and where.
   Fix it, reload the admin page, and check again.

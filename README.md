@@ -90,7 +90,7 @@ Roughcut has three parts, all in this repository:
 | `store/` | The Chrome Web Store listing text, screenshots and promo tile |
 | `tools/local-test/` | Automated browser tests against a stand-in server. Free: nothing reaches Google sign-in, the AI or payments. `owner-flow.js` does open real YouTube pages. ([README](tools/local-test/README.md)) |
 | `tools/e2e/` | End-to-end run against the real server, with screenshots of every screen. Uses real credits and needs a signed-in Google account. ([README](tools/e2e/README.md)) |
-| `tools/worker-test/` | Runs the real server code in Node against a stand-in Dodo and an in-memory database: how a purchase reaches its account (webhook, backup check, admin Link) and what the setup check says about the webhook. Needs Node 22.5 or later. |
+| `tools/worker-test/` | Runs the real server code in Node against a stand-in Dodo and an in-memory database: how a purchase reaches its account (webhook, backup check, admin Link) and what the setup check says about the webhook. Needs Node 22.13 or later. |
 | `SETUP.md` | How to set everything up: store item, Google sign-in, server secrets, payments, store privacy fields |
 | `LAUNCH-CHECKLIST.md` | What must be true before submitting and before real money, each with a pass/fail test and the proof to keep |
 

@@ -339,9 +339,10 @@ apply again if it ever went back in.
    hand in Dodo → Developer → Webhooks and keep a screenshot.
 5. Make one real Pack purchase from a Google account that is not yours (a
    friend's, or a second account of yours), then refund it from Dodo. Within
-   a minute the panel must show the Pack's credits, and the admin page must
-   show **Last webhook from Dodo: just now** and **Last purchase linked … (by
-   webhook)**. *By backup check* means the webhook did not deliver: go back to
+   a minute the panel must show the Pack's credits, and within a few minutes
+   the admin page must show **Last webhook from Dodo** a few minutes ago at
+   most and **Last purchase linked … (by webhook)**. *By backup check* still
+   there after ten minutes means the webhook did not deliver: go back to
    step 1.
 
 ---
@@ -448,9 +449,10 @@ With the published ID allowlisted and the Worker deployed:
    run at all. Check the webhook endpoint registered in *test* mode is
    `/v1/dodo/webhook` too; an earlier draft of this guide gave the wrong path.
    **Passes when:** within a minute the panel shows the plan's credits without
-   a reload, and the admin page shows *Setup check (test mode): nothing to
-   fix*, *Last webhook from Dodo: just now* and *Last purchase linked … (by
-   webhook)*. A 200 in Dodo's delivery log is not enough on its own.
+   a reload, and within a few minutes the admin page shows *Setup check (test
+   mode): nothing to fix*, *Last webhook from Dodo* a few minutes ago at most,
+   and *Last purchase linked … (by webhook)*. A 200 in Dodo's delivery log is
+   not enough on its own.
 4. Sign in on a **second browser profile** with the same Google account.
    Confirm the plan is there and that the free credits match the first
    profile: in the popup, hover the plan line. It should read "… paid · 4 of 5
@@ -533,11 +535,18 @@ checks the webhook settings and repairs missed purchases keeps its notes in
 two new tables and one new column. From `worker/`:
 
 ```bash
-npm run db:backup && npm run db:migrate-payments && npx wrangler deploy
+npm run db:backup && npm run db:migrate-payments
 ```
 
-`migrations/0010_payment_health.sql` only adds, so the Worker running today
-is unaffected. Deployed without it, payments work exactly as before, but the
+then, as its own command, so it runs even if the step above was already done
+once:
+
+```bash
+npx wrangler deploy
+```
+
+`migrations/0010_payment_health.sql` only adds (two tables, an index and a
+column), so the Worker running today is unaffected. Deployed without it, payments work exactly as before, but the
 backup check cannot run and the admin page says *Payment tracking is not set
 up yet*. A second run stops at "duplicate column name" and changes nothing.
 
@@ -553,22 +562,44 @@ writes anyway:
    and the Roughcut account that opened the checkout.
 2. Press **Link** on their payment. It links only when the payment came
    through a checkout Roughcut opened for that account, the same check the
-   webhook makes.
+   webhook makes. A fully refunded or disputed payment is never listed or
+   linked: the refund was the answer. A partly refunded one is listed, marked
+   *partial refund*, and links as usual. Linking needs an admin password of at
+   least 24 characters (LAUNCH-CHECKLIST S0).
 3. If it says the checkout record is gone or the payment did not come through
    a Roughcut checkout, type the Google email the customer signs in to
    Roughcut with and press **Link** again. It links only when Dodo's customer
    has that same email; if the emails differ it asks for **Link anyway**. Press
    that only when the customer wrote from that Google address with the
-   receipt for this payment.
+   receipt for this payment. Changing the email starts the check again. If two
+   Roughcut accounts have used that address it links nothing, because it
+   cannot tell which is theirs: refund the payment in Dodo and ask the
+   customer to buy again from Roughcut while signed in with the Google account
+   they use now. If the row says *subscription* (Starter, Pro or Max), also
+   cancel that subscription in Dodo (Subscriptions → that subscription →
+   Cancel), or it renews next month and the same thing happens again.
 4. If it says the account already follows another Dodo customer, two first
    purchases went through side by side. The fix is a merge in Dodo, by their
-   support: send them both customer ids.
+   support: the payment's row (and its line under **Webhooks and purchases**)
+   shows both customer ids; send them both. The row stays under **Paid but not
+   linked** until Dodo has merged them (or the payment is refunded); then
+   press **Dismiss** on its line under **Webhooks and purchases**. If both
+   payments are subscriptions, the customer now pays for two: cancel one in
+   Dodo (Subscriptions → Cancel) whether or not they merge, and refund it if
+   the customer asks.
 5. Reply to the customer: their credits show the next time they open the
    popup or panel.
 
 Then look at **Webhooks and purchases** on the same page. *Found by the backup
-check* or an old *Last webhook* means the webhook itself is broken: run the
-setup check and read Dodo → Developer → Webhooks → Logs.
+check* that is still there ten minutes after the purchase, or an old *Last
+webhook*, means the webhook itself is broken: run the setup check and read
+Dodo → Developer → Webhooks → Logs. (The backup check can beat a working
+webhook by a few seconds; the webhook then changes the line to *by webhook*.)
+Press **Dismiss** on any *could not be linked* line once it is dealt with,
+including test purchases after the switch to live. A 401 in Dodo's webhook log means
+the signing secret on the server is not that endpoint's: copy the endpoint's
+Signing secret from Dodo and run `npx wrangler secret put DODO_WEBHOOK_SECRET`
+again.
 
 **Deleting an account.** The privacy policy promises deletion within 30 days of
 a request to support@. From `worker/`:
