@@ -1269,6 +1269,18 @@ ol, ul { list-style: none; }
 #app.has-credit-nudge[data-view="library"] #footer-get { background: transparent; border-color: var(--yts-border); color: var(--yts-text-muted); }
 #app.is-paid #footer-get:hover,
 #app.has-credit-nudge[data-view="library"] #footer-get:hover { color: var(--yts-text); border-color: var(--yts-border-strong); }
+/* Plenty of credits: one quiet line, "23 credits left · Top up", in the same
+   style as the other text links. At 3 or fewer (the last free credit) the
+   class goes and it is a button again. */
+#app.footer-quiet #footer-row { justify-content: flex-start; gap: 0; }
+#app.footer-quiet #footer-get {
+  display: inline-block; width: auto; height: auto;
+  padding: 0; border: 0; background: none;
+  font-size: 12px; font-weight: 400; color: var(--yts-text-muted);
+  cursor: pointer; text-underline-offset: 2px;
+}
+#app.footer-quiet #footer-get::before { content: '·'; display: inline-block; margin: 0 6px; color: var(--yts-text-faint); }
+#app.footer-quiet #footer-get:hover:not(:disabled) { background: none; color: var(--yts-em-300); text-decoration: underline; }
 .about-links {
   margin-top: 8px;
   display: flex; gap: 14px;

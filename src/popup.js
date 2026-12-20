@@ -1404,6 +1404,12 @@ function paintPlan() {
   const left = shown === 0 ? 'No credits left' : `${shown} credit${shown === 1 ? '' : 's'} left`;
 
   $('app').classList.toggle('is-paid', linked);
+  // With plenty left, buying more is a quiet link beside the balance
+  // ("23 credits left · Top up"), so it can always be done ahead of time
+  // without shouting. It turns back into a button at the point the panel
+  // starts offering "Get more": 3 or fewer paid, or the last free credit.
+  const low = linked ? paidKnown && total <= 3 : total <= 1;
+  $('app').classList.toggle('footer-quiet', signedIn && !low);
   $('pro-badge').hidden = !subscribed;
   $('pro-badge').textContent = subscribed ? PLAN_NAMES[a.plan] : '';
 
