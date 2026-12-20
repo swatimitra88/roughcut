@@ -15,6 +15,7 @@
     "db:create": "wrangler d1 create roughcut",
     "db:migrate": "wrangler d1 execute roughcut --remote --file=migrations/0007_deleted_accounts.sql && wrangler d1 execute roughcut --remote --file=migrations/0008_signin_free.sql",
     "db:migrate-claims": "wrangler d1 execute roughcut --remote --file=migrations/0009_claim_charges.sql",
+    "db:migrate-payments": "wrangler d1 execute roughcut --remote --file=migrations/0010_payment_health.sql",
     "db:backup": "mkdir -p backups && wrangler d1 export roughcut --remote --output=backups/roughcut-$(date +%Y%m%d-%H%M).sql",
     "secrets": "wrangler secret put GEMINI_API_KEY && wrangler secret put IP_SALT"
   },

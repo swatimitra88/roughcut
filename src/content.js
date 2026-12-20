@@ -223,7 +223,7 @@ async function buildSidebar() {
               <p class="yt-sum-loading-text"><span class="yt-sum-pulse"></span><span id="yt-sum-confirm-label">Waiting for payment in the Dodo tab</span></p>
               <button id="yt-sum-confirm-again" class="yt-sum-secondary" type="button">Check again</button>
             </div>
-            <p class="yt-sum-confirm-late">Paid already? It can take a minute. Your receipt email is proof.</p>
+            <p class="yt-sum-confirm-late">Paid already? Press Check again. Still nothing? Email support@rough-cut.in with your receipt.</p>
             <button id="yt-sum-confirm-other" class="yt-sum-link yt-sum-confirm-late" type="button">Choose a different plan</button>
           </div>
           <div id="yt-sum-plans" class="yt-sum-plans"></div>

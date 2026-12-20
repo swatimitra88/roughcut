@@ -119,6 +119,70 @@ export async function getPayment(env, paymentId) {
   return r.status === 200 && r.data && typeof r.data === 'object' ? r.data : null;
 }
 
+// Where a checkout session stands: { payment_id, payment_status } once the
+// buyer has paid or tried to; null when Dodo says there is no such session;
+// { unavailable: true } when Dodo could not be asked. The backup for a missed
+// webhook asks this before it asks for the payment itself.
+export async function getCheckoutStatus(env, sessionId) {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(sessionId || ''))) return null;
+  const r = await call(env, 'GET', `/checkouts/${sessionId}`);
+  if (retryable(r.status)) return { unavailable: true };
+  return r.status === 200 && r.data && typeof r.data === 'object' ? r.data : null;
+}
+
+// Every webhook endpoint in this mode's Dodo account. { status } alone when
+// Dodo would not list them (a key without that permission answers 401/403),
+// so the setup check can say "check by hand" instead of "no endpoint".
+export async function listWebhooks(env) {
+  const out = [];
+  let iterator = null;
+  for (let page = 0; page < 5; page++) {
+    const r = await call(env, 'GET', `/webhooks?limit=50${iterator ? `&iterator=${encodeURIComponent(iterator)}` : ''}`);
+    if (r.status !== 200 || !r.data || !Array.isArray(r.data.data)) return { status: r.status, endpoints: null };
+    out.push(...r.data.data);
+    if (r.data.done || !r.data.iterator) break;
+    iterator = r.data.iterator;
+  }
+  return { status: 200, endpoints: out };
+}
+
+// Succeeded payments since `sinceMs`, newest first, at most `max`. Read only,
+// for the admin list of payments that reached no account.
+export async function listSucceededPayments(env, sinceMs, max = 300) {
+  const out = [];
+  const since = new Date(sinceMs).toISOString();
+  for (let page = 0; out.length < max; page++) {
+    const r = await call(env, 'GET',
+      `/payments?status=succeeded&created_at_gte=${encodeURIComponent(since)}&page_size=100&page_number=${page}`);
+    if (r.status !== 200 || !r.data || !Array.isArray(r.data.items)) return { status: r.status, items: null };
+    out.push(...r.data.items);
+    if (r.data.items.length < 100) break;
+  }
+  return { status: 200, items: out.slice(0, max) };
+}
+
+// The events the live and test webhook endpoints must send. The server acts
+// on payment.succeeded (gives the buyer their account's credits),
+// payment.failed (tells the panel it didn't go through) and every
+// subscription event (the plan shown, and the guard against paying twice).
+// The rest move money or access too; they are ticked so each one lands in the
+// log and Dodo's delivery history, ready for when the server acts on them.
+export const WEBHOOK_EVENTS_USED = [
+  'payment.succeeded', 'payment.failed',
+  'subscription.active', 'subscription.cancelled', 'subscription.expired', 'subscription.failed',
+  'subscription.on_hold', 'subscription.past_due', 'subscription.paused', 'subscription.unpaused',
+  'subscription.plan_changed', 'subscription.renewed', 'subscription.updated',
+  'subscription.payment_method_inactive', 'subscription.update_payment_method',
+];
+export const WEBHOOK_EVENTS = [
+  ...WEBHOOK_EVENTS_USED,
+  'payment.cancelled', 'payment.processing',
+  'refund.succeeded', 'refund.failed',
+  'dispute.opened', 'dispute.accepted', 'dispute.expired', 'dispute.lost',
+  'credit.added', 'credit.expired',
+  'checkout_session.blocked', 'payout.success',
+];
+
 // `email` is the Google address signed in to Roughcut. A first purchase
 // starts its new customer with it, so the receipt goes to the account the
 // credits go to, and support can match one to the other.

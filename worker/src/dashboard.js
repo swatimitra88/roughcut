@@ -37,11 +37,31 @@ tr:last-child td{border-bottom:none}
 .foot{margin-top:28px;padding-top:16px;border-top:1px solid var(--hair);
 font-size:12px;color:var(--dim);line-height:1.7}
 .err{color:var(--red);font-family:var(--mono);font-size:12px}
+.pay{display:grid;gap:12px;margin-bottom:28px}
+.line{background:var(--surf);border:1px solid var(--line);border-radius:10px;padding:12px 15px;font-size:13px;color:var(--mut)}
+.line b{color:var(--tx);font-weight:600}
+.line.bad{border-color:#5a2a28} .line.bad b.h{color:var(--red)}
+.line.good b.h{color:var(--em2)}
+.line ul{margin:6px 0 0;padding-left:18px} .line li{margin:3px 0}
+.line .note{color:var(--dim);font-size:12px}
+.paid th,.paid td{text-align:left;vertical-align:top} .paid td{white-space:normal;padding-right:12px} .paid td:first-child{white-space:nowrap}
+button.act{font:inherit;font-size:12px;padding:4px 10px;border-radius:6px;border:1px solid var(--em);
+background:transparent;color:var(--em2);cursor:pointer}
+button.act:disabled{opacity:.5;cursor:progress}
+input.em{font:inherit;font-size:12px;padding:3px 6px;border-radius:6px;border:1px solid var(--line);
+background:#070A09;color:var(--tx);width:190px}
+button.act:focus-visible,input.em:focus-visible{outline:2px solid var(--em2);outline-offset:1px}
 @media(max-width:640px){.grid{grid-template-columns:1fr 1fr}}
 </style></head><body><div class="wrap">
 <h1>Consumption</h1>
 <p class="sub" id="stamp">loading…</p>
 <div class="grid" id="cards"></div>
+<h2>Payments</h2>
+<div class="pay">
+<div class="line" id="pay-setup">Setup check: asking Dodo…</div>
+<div class="line" id="pay-hooks">Webhooks: loading…</div>
+<div class="line" id="pay-unlinked">Paid but not linked: asking Dodo…</div>
+</div>
 <h2>Last 30 days</h2>
 <div class="tbl"><table><thead><tr><th>Day</th><th>Gemini calls</th><th>Cache hits</th><th>Free credits</th><th>Paid credits</th><th>Tokens in</th><th>Tokens out</th><th>Cost</th></tr></thead>
 <tbody id="rows"></tbody></table></div>
@@ -51,6 +71,91 @@ const q = new URLSearchParams(location.search).get('k');
 const pct = (h, c) => (h + c) === 0 ? 0 : Math.round(h / (h + c) * 100);
 const money = n => '$' + n.toFixed(2);
 const k = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'K' : String(n);
+// Everything from Dodo or a customer is text, never markup.
+const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const ago = iso => {
+  if (!iso) return 'never';
+  const m = Math.round((Date.now() - Date.parse(iso)) / 60000);
+  return m < 1 ? 'just now' : m < 90 ? m + ' min ago' : m < 48 * 60 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' days ago';
+};
+const api = (path, opts) => fetch(path + (path.includes('?') ? '&' : '?') + 'k=' + encodeURIComponent(q), opts)
+  .then(r => r.json().catch(() => Promise.reject(r.status)).then(d => (r.ok || d.reason ? d : Promise.reject(r.status))));
+const setLine = (id, cls, html) => { const el = document.getElementById(id); el.className = 'line ' + cls; el.innerHTML = html; };
+const list = items => '<ul>' + items.map(t => '<li>' + esc(t) + '</li>').join('') + '</ul>';
+
+api('/admin/dodo-check').then(d => {
+  const notes = (d.webhook && d.webhook.notes) || [];
+  setLine('pay-setup', d.problems.length ? 'bad' : 'good',
+    '<b class="h">Setup check (' + esc(d.mode) + ' mode): ' + (d.problems.length ? d.problems.length + ' to fix' : 'nothing to fix') + '</b>' +
+    (d.problems.length ? list(d.problems) : '') +
+    (notes.length ? '<div class="note">Worth a look:' + list(notes) + '</div>' : ''));
+}).catch(e => setLine('pay-setup', 'bad', '<b class="h">Setup check could not run</b> (' + esc(e) + ')'));
+
+function paintHooks(p) {
+  if (!p || !p.ready) {
+    return setLine('pay-hooks', 'bad', '<b class="h">Payment tracking is not set up yet.</b> Run the 0010 database step in SETUP.md (Operations).');
+  }
+  const bits = [
+    'Last webhook from Dodo: <b>' + ago(p.lastWebhook && p.lastWebhook.at) + '</b>' +
+      (p.lastWebhook ? ' (' + esc(p.lastWebhook.what) + ')' : ''),
+    'Last purchase linked to an account: <b>' + ago(p.lastLinked && p.lastLinked.at) + '</b>' +
+      (p.lastLinked ? ' (by ' + esc(p.lastLinked.what) + ')' : ''),
+  ];
+  let warn = false;
+  if (p.lastLinked && p.lastLinked.what !== 'webhook' && p.lastLinked.what !== 'admin') {
+    warn = true;
+    bits.push('<span class="note">The last purchase was found by the backup check, not the webhook: the webhook may not be delivering. Run the setup check above and look at Dodo → Webhooks → Logs.</span>');
+  }
+  if (p.lastOtherBusiness) {
+    warn = true;
+    bits.push('<span class="note">Webhooks signed for another Dodo business arrived ' + ago(p.lastOtherBusiness.at) + ': a test secret in live, or the other way round.</span>');
+  }
+  if (p.problems.length) {
+    warn = true;
+    bits.push('Payments that could not be linked automatically:' + list(p.problems.map(x => x.payment + ' · ' + ago(x.at) + ' · ' + x.reason)));
+  }
+  setLine('pay-hooks', warn ? 'bad' : 'good',
+    '<b class="h">Webhooks and purchases: ' + (warn ? 'needs a look' : 'working') + '</b><br>' + bits.join('<br>'));
+}
+
+function paintUnlinked() {
+  api('/admin/unlinked').then(d => {
+    if (!d.ok) return setLine('pay-unlinked', 'bad', '<b class="h">Paid but not linked: could not ask Dodo</b> (' + esc(d.reason) + ')');
+    if (!d.payments.length) return setLine('pay-unlinked', 'good', '<b class="h">Paid but not linked: none</b> in the last 30 days. Every buyer reached their account.');
+    setLine('pay-unlinked', 'bad', '<b class="h">Paid but not linked: ' + d.payments.length + '</b> — these customers paid and see nothing. ' +
+      'Press Link. If it says to, type the customer&#39;s Google email and press Link again.' +
+      '<div class="tbl"><table class="paid"><thead><tr><th>Paid</th><th>Amount</th><th>Paid as</th><th>Checkout opened by</th><th>Why not linked</th><th></th></tr></thead><tbody>' +
+      d.payments.map(p => '<tr data-pay="' + esc(p.payment) + '"><td>' + esc(ago(p.at)) + '<br><span class="note">' + esc(p.payment) + '</span></td><td>' +
+        esc(p.amount + ' ' + (p.currency || '')) + '</td><td>' + esc(p.buyerEmail || '—') + '</td><td>' + esc(p.checkoutAccount || '—') +
+        '</td><td>' + esc(p.problem || 'not seen by the server') + '</td><td><input class="em" type="email" placeholder="Google email (if asked)" aria-label="Customer Google email">' +
+        ' <button class="act" type="button">Link</button><div class="note out"></div></td></tr>').join('') +
+      '</tbody></table></div>');
+  }).catch(e => setLine('pay-unlinked', 'bad', '<b class="h">Paid but not linked: could not load</b> (' + esc(e) + ')'));
+}
+
+document.addEventListener('click', ev => {
+  const btn = ev.target.closest('button.act');
+  if (!btn) return;
+  const tr = btn.closest('tr');
+  const pay = tr.dataset.pay;
+  const email = tr.querySelector('input.em').value.trim();
+  const out = tr.querySelector('.out');
+  const force = btn.dataset.force === '1';
+  const msg = email
+    ? 'Link payment ' + pay + ' to the Roughcut account ' + email + '? Their credits will show in that account.'
+    : 'Link payment ' + pay + ' to the account that opened its checkout?';
+  if (!confirm(msg)) return;
+  btn.disabled = true;
+  api('/admin/link?pay=' + encodeURIComponent(pay) + (email ? '&email=' + encodeURIComponent(email) : '') + (force ? '&force=1' : ''), { method: 'POST' })
+    .then(r => {
+      if (r.ok) { out.textContent = r.already ? 'Already linked' + (r.account ? ' to ' + r.account : '') : 'Linked' + (r.account ? ' to ' + r.account : '') + '. The customer sees it the next time the popup or panel opens.'; return; }
+      out.textContent = r.reason;
+      if (r.needsForce) { btn.dataset.force = '1'; btn.textContent = 'Link anyway'; }
+    })
+    .catch(e => { out.textContent = 'Failed (' + e + ')'; })
+    .finally(() => { btn.disabled = false; });
+});
+paintUnlinked();
 
 fetch('/admin/stats?k=' + encodeURIComponent(q))
   .then(r => r.ok ? r.json() : Promise.reject(r.status))
@@ -77,6 +182,8 @@ fetch('/admin/stats?k=' + encodeURIComponent(q))
           '</td><td>' + r.paid_credits + '</td><td>' + k(r.in_tokens) + '</td><td>' + k(r.out_tokens) +
           '</td><td>' + money(r.cost) + '</td></tr>').join('')
       : '<tr><td colspan="8" style="color:var(--dim)">No activity recorded yet.</td></tr>';
+
+    paintHooks(d.payments);
 
     document.getElementById('foot').textContent =
       'All time: ' + d.allTime.calls.toLocaleString() + ' Gemini calls, ' +

@@ -90,7 +90,9 @@ Roughcut has three parts, all in this repository:
 | `store/` | The Chrome Web Store listing text, screenshots and promo tile |
 | `tools/local-test/` | Automated browser tests against a stand-in server. Free: nothing reaches Google sign-in, the AI or payments. `owner-flow.js` does open real YouTube pages. ([README](tools/local-test/README.md)) |
 | `tools/e2e/` | End-to-end run against the real server, with screenshots of every screen. Uses real credits and needs a signed-in Google account. ([README](tools/e2e/README.md)) |
-| `SETUP.md` | The launch checklist: store item, Google sign-in, server secrets, payments, store privacy fields |
+| `tools/worker-test/` | Runs the real server code in Node against a stand-in Dodo and an in-memory database: how a purchase reaches its account (webhook, backup check, admin Link) and what the setup check says about the webhook. Needs Node 22.5 or later. |
+| `SETUP.md` | How to set everything up: store item, Google sign-in, server secrets, payments, store privacy fields |
+| `LAUNCH-CHECKLIST.md` | What must be true before submitting and before real money, each with a pass/fail test and the proof to keep |
 
 ## Running it yourself
 
@@ -128,6 +130,7 @@ The tests rebuild `dist/` with a stand-in sign-in ID. Run `npm run build` again 
 node tools/local-test/journeys.js
 node tools/local-test/owner-flow.js
 node tools/local-test/popup-simple.js
+node tools/worker-test/payments.mjs
 ```
 
 Run them one at a time.
@@ -178,7 +181,7 @@ This builds the extension and writes `roughcut.zip`, ready to upload to the Chro
 - Point the website's "Add to Chrome" button at the store page.
 - Submit for review.
 
-Details for each are in [SETUP.md](SETUP.md).
+Details for each are in [SETUP.md](SETUP.md); [LAUNCH-CHECKLIST.md](LAUNCH-CHECKLIST.md) says what passing looks like.
 
 ---
 
