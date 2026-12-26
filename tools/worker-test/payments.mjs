@@ -1,8 +1,10 @@
 // Runs the real Worker code (worker/src/index.js) in Node against an
-// in-memory copy of the database and a stand-in Dodo, and checks how a
-// purchase reaches its account: by webhook, by the backup check while the
-// buyer waits, by the cron, and by the admin "Link" action; and what the
-// setup check says about the webhook endpoint. Nothing leaves this machine.
+// in-memory copy of the database, a stand-in Dodo and a stand-in Gemini, and
+// checks how a purchase reaches its account: by webhook, by the backup check
+// while the buyer waits, by the cron, and by the admin "Link" action; what
+// the setup check says about the webhook endpoint; and what the admin page
+// says about calls from unknown extension IDs and Gemini refusing for
+// billing or limits. Nothing leaves this machine.
 //
 //   node tools/worker-test/payments.mjs
 //
@@ -48,8 +50,28 @@ const dodo = {
   fail: {},       // path prefix -> how many more times to answer 503
 };
 const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+// ── A Gemini stand-in ────────────────────────────────────────────────────────
+// countTokens answers ten minutes of audio and generateContent a short valid
+// analysis, unless a test sets a refusal: { status, error: { status, message } },
+// or a function of the model that returns one (or null to answer normally).
+const gemini = { count: null, generate: null, calls: [] };
+const ANALYSIS_OK = { takeaways: ['One point'], fullSummary: 'A short summary.', videoType: 'other',
+  chapters: [{ start: '00:00', end: '05:00', title: 'The start', detail: 'It starts.' }], clips: [] };
+function geminiReply(u) {
+  const [model, verb] = u.pathname.split('/').pop().split(':');
+  gemini.calls.push(`${model}:${verb}`);
+  const set = verb === 'countTokens' ? gemini.count : gemini.generate;
+  const refusal = typeof set === 'function' ? set(model) : set;
+  if (refusal) return reply(refusal.status, { error: { code: refusal.status, ...refusal.error } });
+  if (verb === 'countTokens') return reply(200, { totalTokens: 20000, promptTokensDetails: [{ modality: 'AUDIO', tokenCount: 600 * 32 }] });
+  return reply(200, { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(ANALYSIS_OK) }] } }],
+    usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 100 } });
+}
+
 globalThis.fetch = async (input, init = {}) => {
   const u = new URL(typeof input === 'string' ? input : input.url);
+  if (u.host === 'generativelanguage.googleapis.com') return geminiReply(u);
   if (u.host !== 'test.dodopayments.com') throw new Error('unexpected fetch to ' + u.host);
   const method = init.method || 'GET';
   dodo.calls.push(`${method} ${u.pathname}`);
@@ -140,6 +162,24 @@ async function admin(env, route, method = 'GET') {
   const text = await res.text();
   let body = text; try { body = JSON.parse(text); } catch { /* html */ }
   return { status: res.status, body };
+}
+
+// Runs the admin page's own script on a stub page, its calls answered by the
+// Worker, and returns what each line ended up saying ({ id: { className,
+// innerHTML } }). A script that no longer parses throws here.
+async function renderAdmin(env) {
+  const html = (await admin(env, '/admin')).body;
+  const script = /<script>([\s\S]*)<\/script>/.exec(html)[1];
+  const els = {};
+  const document = {
+    getElementById: (id) => (els[id] ||= { className: '', innerHTML: '', textContent: '' }),
+    addEventListener: () => {},
+  };
+  const pageFetch = (p, opts) => worker.fetch(new Request(BASE + p, opts), env, ctx);
+  new Function('document', 'fetch', 'location', 'confirm', script)(document, pageFetch, { search: '?k=' + ADMIN }, () => false);
+  const done = () => ['svc-gemini', 'svc-ext', 'pay-hooks', 'pay-setup', 'pay-unlinked'].every(id => els[id] && els[id].innerHTML);
+  for (let i = 0; i < 200 && !done(); i++) await new Promise(r => setTimeout(r, 10));
+  return els;
 }
 
 async function webhook(env, type, data, { business = 'bus_test' } = {}) {
@@ -257,7 +297,8 @@ const ago = (db, sql, ms, ...args) => db.raw.prepare(sql).run(ms, ...args);
   wh = await webhook(env, 'payment.succeeded', { payment_id: 'pay_R3', status: 'succeeded', customer: { customer_id: 'cus_R3' }, metadata: {} });
   check('R3 a payment with no checkout tag is listed', problem(db, 'pay_R3')?.reason === 'no_checkout_tag');
   wh = await webhook(env, 'payment.succeeded', { payment_id: 'pay_X' }, { business: 'bus_other' });
-  check('R4 a webhook for another business is noted', wh.text === 'ignored' && ops(db, 'webhook_other_business')?.detail === 'payment.succeeded');
+  check('R4 a webhook for another business is refused (409, so Dodo shows it failed) and noted',
+    wh.status === 409 && wh.text === 'wrong business' && ops(db, 'webhook_other_business')?.detail === 'payment.succeeded', wh);
 
   // A1-A6: the admin page.
   dodo.payments.pay_R1 = { payment_id: 'pay_R1', status: 'succeeded', customer: { customer_id: 'cus_R1', email: 'erin@example.com' },
@@ -332,6 +373,15 @@ const ago = (db, sql, ms, ...args) => db.raw.prepare(sql).run(ms, ...args);
   check('M2 without the 0010 step the webhook still links', wh.status === 200 && r.body.linked === true);
   const st = await admin(env, '/admin/stats');
   check('M3 the admin page says the step is missing', st.status === 200 && st.body.payments.ready === false);
+  // No ops_state table yet: a refused extension changes nothing for the
+  // caller, and the page still draws, saying the service lines wait for 0010.
+  const res = await worker.fetch(new Request(BASE + '/v1/account', { method: 'POST',
+    headers: { Origin: 'chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba', 'content-type': 'application/json' }, body: '{}' }), env, ctx);
+  await Promise.all(pending.splice(0));
+  const page = await renderAdmin(env);
+  check('M4 without the 0010 step the service lines say so and the page still draws',
+    res.status === 403 && st.body.health?.ready === false && /0010/.test(page['svc-gemini']?.innerHTML) && /0010/.test(page['svc-ext']?.innerHTML) &&
+    /not set up yet/.test(page['pay-hooks']?.innerHTML), { health: st.body.health, gemini: page['svc-gemini']?.innerHTML });
 }
 
 
@@ -715,6 +765,286 @@ const ago = (db, sql, ms, ...args) => db.raw.prepare(sql).run(ms, ...args);
   const chk = (await admin(env, '/admin/dodo-check')).body;
   const hp = chk.problems.filter(p => /webhook/i.test(p));
   check('K6 a disabled duplicate is covered by "keep one", with a step the owner can do', hp.length === 1 && /Keep one/.test(hp[0]) && /secret put DODO_WEBHOOK_SECRET/.test(hp[0]), hp);
+}
+
+{
+  // Service health (26 Dec): calls from an extension ID the server does not
+  // allow, and Gemini refusing for billing or limits. Notes are written at
+  // most once a minute per Worker instance, so the clock is moved on by hand.
+  const db = d1();
+  const env = { ...makeEnv(db), DAILY_CALL_CAP: '100', DAILY_PAID_CAP: '100', GEMINI_API_KEY: 'local-gemini-key' };
+  const settle = () => Promise.all(pending.splice(0));
+  const realNow = Date.now;
+  const at = (ms) => { Date.now = () => realNow() + ms; };
+  const STORE = 'abcdefghijklmnopabcdefghijklmnop';
+  const from = async (origin, method = 'POST') => {
+    const res = await worker.fetch(new Request(BASE + '/v1/account', { method,
+      headers: { Origin: origin, 'CF-Connecting-IP': '203.0.113.9', 'content-type': 'application/json' },
+      body: method === 'POST' ? JSON.stringify({ installId: 'install_health_xxxxxx' }) : undefined }), env, ctx);
+    const text = await res.text();
+    await settle();
+    return { status: res.status, text };
+  };
+
+  try {
+    // E1-E4: an extension ID that is not on the list.
+    const site = await from('https://example.com');
+    const odd = await from('chrome-extension://not-an-extension-id');
+    const ours = await from(ORIGIN);
+    check('E1 a website, an odd extension origin and our own ID are not recorded', site.status === 403 && odd.status === 403 &&
+      ours.status !== 403 && !ops(db, 'unknown_extension'), { site, odd, ours: ours.status });
+    const first = await from('chrome-extension://' + STORE);
+    const afterFirst = ops(db, 'unknown_extension');
+    await from('chrome-extension://' + STORE);
+    await from('chrome-extension://' + STORE);
+    const pre = await from('chrome-extension://' + STORE, 'OPTIONS');
+    const afterFour = ops(db, 'unknown_extension');
+    check('E2 a store-shaped ID is refused exactly as before and recorded, once in its minute',
+      first.status === 403 && first.text === site.text && pre.status === 403 &&
+      afterFirst?.detail === STORE && afterFirst.n === 1 && afterFour.n === 1, { first, afterFirst, afterFour });
+    at(61000);
+    await from('chrome-extension://' + STORE);
+    check('E3 a minute later the next call is written with the ones held back (1 + 3 + 1)', ops(db, 'unknown_extension')?.n === 5, ops(db, 'unknown_extension'));
+    // A flood of made-up IDs costs at most 20 writes a minute per instance.
+    const writesBefore = ops(db, 'unknown_extension').n;
+    const letter = (k) => String.fromCharCode(97 + k);
+    for (let i = 0; i < 40; i++) await from('chrome-extension://' + letter(i >> 4) + letter(i & 15) + STORE.slice(2).split('').reverse().join(''));
+    const flood = ops(db, 'unknown_extension').n - writesBefore;
+    check('E4 a flood of 40 different IDs in a minute writes at most 20 times', flood > 0 && flood <= 20, { flood });
+    at(122000);
+    await from('chrome-extension://' + STORE);
+    Date.now = realNow;
+
+    // L1-L7: Gemini refusing the account, through a real paid read.
+    const reader = { uid: 'g_reader', email: 'reader@example.com' };
+    const read = (videoId) => app(env, '/v1/analyze', { ...reader, body: { videoId, durationSec: 600 } }).then(async r => { await settle(); return r; });
+    const quota = { status: 429, error: { status: 'RESOURCE_EXHAUSTED', message: 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://ai.google.dev/gemini-api/docs/rate-limits.' } };
+    gemini.generate = quota;
+    let r = await read('Vid_Health1');
+    const l1 = ops(db, 'gemini_limit'), l1day = ops(db, 'gemini_limit_day');
+    check('L1 a 429 quota refusal is recorded, without the video, and the reader gets their credit back',
+      r.status === 502 && r.body.charged === 0 && /^HTTP 429 RESOURCE_EXHAUSTED: You exceeded your current quota/.test(l1?.detail || '') &&
+      !/Vid_Health1/.test(l1.detail) && l1.n === 1 && l1day?.n === 1 && l1day.detail === new Date().toISOString().slice(0, 10),
+      { status: r.status, body: r.body.error, l1, l1day });
+
+    at(61000);
+    gemini.generate = { status: 403, error: { status: 'PERMISSION_DENIED', message: 'This API method requires billing to be enabled. Please enable billing on project for https://www.youtube.com/watch?v=Vid_Health2 and v=Vid_Health2.' } };
+    r = await read('Vid_Health2');
+    const l2 = ops(db, 'gemini_limit');
+    check('L2 a billing 403 is recorded, with no video id or link in it',
+      r.status === 502 && /^HTTP 403 PERMISSION_DENIED: This API method requires billing to be enabled/.test(l2?.detail || '') &&
+      !/Vid_Health2|youtube/.test(l2.detail) && l2.n === 2, l2);
+
+    at(122000);
+    gemini.generate = { status: 400, error: { status: 'INVALID_ARGUMENT', message: 'Request contains an invalid argument.' } };
+    r = await read('Vid_Health3');
+    gemini.generate = null;
+    gemini.count = { status: 400, error: { status: 'INVALID_ARGUMENT', message: 'Request contains an invalid argument.' } };
+    const unreadable = await read('Vid_Health4');
+    gemini.count = null;
+    check('L3 the generic "invalid argument" refusal is not counted as billing or limits (read, or measuring a private video)',
+      r.status === 502 && unreadable.status === 422 && unreadable.body.error === 'VIDEO_UNAVAILABLE' && ops(db, 'gemini_limit')?.n === 2,
+      { read: r.status, unreadable: unreadable.body.error, n: ops(db, 'gemini_limit')?.n });
+
+    at(183000);
+    gemini.count = { status: 400, error: { status: 'INVALID_ARGUMENT', message: 'API key not valid. Please pass a valid API key.' } };
+    gemini.generate = { status: 400, error: { status: 'INVALID_ARGUMENT', message: 'API key not valid. Please pass a valid API key.' } };
+    r = await read('Vid_Health5');
+    const l4 = ops(db, 'gemini_limit');
+    // Measuring is refused too, but only the read's own call is noted, so
+    // nothing is held back for the next write (L5 counts on that).
+    check('L4 a bad key (400 naming the API key) is recorded once, by the read; measuring before it records nothing',
+      r.status === 502 && /^HTTP 400 INVALID_ARGUMENT: API key not valid/.test(l4?.detail || '') && l4.n === 3, l4);
+    gemini.count = null;
+
+    // An outage: every read refused. One write a minute; the rest join the next.
+    at(244000);
+    gemini.generate = quota;
+    for (const v of ['Vid_Health6', 'Vid_Health7', 'Vid_Health8']) await read(v);
+    const duringOutage = ops(db, 'gemini_limit')?.n;
+    at(305000);
+    await read('Vid_Health9');
+    const l5 = ops(db, 'gemini_limit'), l5day = ops(db, 'gemini_limit_day');
+    // 3 so far, +1 at 244 s, +3 (two held back) at 305 s.
+    check('L5 during an outage the count is written once a minute and nothing is lost when the next write comes',
+      duringOutage === 4 && l5.n === 7 && l5day.n === 7, { duringOutage, n: l5.n, day: l5day.n });
+
+    // A 429 on the first model that the next one serves is not an outage; a
+    // 429 hidden behind a later model's 503 still is.
+    at(366000);
+    const before6 = ops(db, 'gemini_limit').n;
+    gemini.generate = (model) => (model === 'gemini-3.7-flash' ? quota : null);
+    r = await read('Vid_HealthA');
+    const servedOk = r.status === 200 && ops(db, 'gemini_limit').n === before6;
+    gemini.generate = (model) => (model === 'gemini-3.7-flash' ? quota : { status: 503, error: { status: 'UNAVAILABLE', message: 'The model is overloaded.' } });
+    r = await read('Vid_HealthB');
+    check('L6 a 429 another model covers is not recorded; one behind a 503 is', servedOk && r.status !== 200 && ops(db, 'gemini_limit').n === before6 + 1,
+      { servedOk, status: r.status, before: before6, n: ops(db, 'gemini_limit').n });
+
+    // The text call (collections, and the merge of a long video's parts).
+    at(427000);
+    gemini.generate = { status: 402, error: { status: 'PAYMENT_REQUIRED', message: 'Your prepayment credits are depleted.' } };
+    const entries = [1, 2].map(i => ({ title: 'Video ' + i, summary: { takeaways: ['a'], fullSummary: 'b' } }));
+    r = await app(env, '/v1/synthesize', { ...reader, body: { entries } });
+    await settle();
+    check('L7 a 402 (prepaid credit used up) on the text call is recorded', r.status === 502 && /^HTTP 402 PAYMENT_REQUIRED: Your prepayment credits are depleted/.test(ops(db, 'gemini_limit')?.detail || ''),
+      { status: r.status, detail: ops(db, 'gemini_limit')?.detail });
+    gemini.generate = null;
+    Date.now = realNow;
+
+    // P1-P3: what /admin/stats and the admin page say.
+    let st = (await admin(env, '/admin/stats')).body;
+    check('P1 the stats carry both notes', st.health?.ready === true && st.health.unknownExtension?.what === STORE &&
+      st.health.unknownExtension.count > 5 && /^HTTP 402/.test(st.health.geminiLimit?.what || '') && st.health.geminiLimitDay?.count === 9, st.health);
+    let page = await renderAdmin(env);
+    const g = page['svc-gemini'], x = page['svc-ext'];
+    check('P2 the page warns about Gemini with the count, the message and what to do', /bad/.test(g.className) &&
+      /Gemini is refusing videos for billing or limits/.test(g.innerHTML) && /Refused at least \d+ times today \(UTC\)/.test(g.innerHTML) &&
+      /prepayment credits are depleted/.test(g.innerHTML) && /Check Google AI Studio → Billing \(billing on, spend cap, prepaid balance\) and Rate limits\./.test(g.innerHTML), g);
+    check('P2 the page warns about the unknown extension ID with what to do', /bad/.test(x.className) &&
+      /add it to ALLOWED_EXTENSION_IDS in worker\/wrangler\.toml and deploy/.test(x.innerHTML) && /at least \d+ times/.test(x.innerHTML), x);
+    // Older notes: a quiet line, then nothing.
+    db.raw.prepare("UPDATE ops_state SET at = ? WHERE key IN ('gemini_limit', 'gemini_limit_day')").run(realNow() - 3 * 86400000);
+    db.raw.prepare("UPDATE ops_state SET at = ? WHERE key = 'unknown_extension'").run(realNow() - 31 * 86400000);
+    page = await renderAdmin(env);
+    const quiet = page['svc-gemini'].innerHTML, quietClass = page['svc-gemini'].className, quietExt = page['svc-ext'].innerHTML;
+    db.raw.prepare("UPDATE ops_state SET at = ? WHERE key IN ('gemini_limit', 'gemini_limit_day')").run(realNow() - 8 * 86400000);
+    page = await renderAdmin(env);
+    check('P3 a refusal 3 days ago is a quiet note, 8 days ago "none"; an ID last seen 31 days ago is "none"',
+      !/bad/.test(quietClass) && !/bad/.test(page['svc-gemini'].className) && /none in the last 24 hours/.test(quiet) && /none<\/span>$/.test(page['svc-gemini'].innerHTML) &&
+      /none<\/span>$/.test(quietExt), { quiet, quietClass, later: page['svc-gemini'].innerHTML, quietExt });
+    // The other-business note now says Dodo keeps retrying, and how to fix it.
+    await webhook(env, 'payment.succeeded', { payment_id: 'pay_OB' }, { business: 'bus_other' });
+    page = await renderAdmin(env);
+    check('P4 the other-business note says Dodo keeps retrying and how to recover', /keeps retrying for about a day/.test(page['pay-hooks'].innerHTML) &&
+      /DODO_BUSINESS_ID in worker\/wrangler\.toml/.test(page['pay-hooks'].innerHTML) && /Recover failed messages/.test(page['pay-hooks'].innerHTML), page['pay-hooks'].innerHTML);
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+{
+  // Fixes from the 26 Dec review of the service lines. Each check failed
+  // before its fix. The clock starts a day ahead and moves a minute between
+  // "not recorded" checks, so a wrong note could not hide behind the
+  // once-a-minute cap. A new reader each time, so free credits never run out.
+  const db = d1();
+  const env = { ...makeEnv(db), DAILY_CALL_CAP: '100', DAILY_PAID_CAP: '100', GEMINI_API_KEY: 'local-gemini-key' };
+  const settle = () => Promise.all(pending.splice(0));
+  const realNow = Date.now;
+  const at = (ms) => { Date.now = () => realNow() + ms; };
+  const DAY = 86400000, MIN = 61000;
+  const STORE = 'abcdefghijklmnopabcdefghijklmnop';
+  let who = 0;
+  const read = (videoId, durationSec = 600) => app(env, '/v1/analyze',
+    { uid: 'g_fix' + (++who), email: 'fix' + who + '@example.com', body: { videoId, durationSec } }).then(async r => { await settle(); return r; });
+  const quota = { status: 429, error: { status: 'RESOURCE_EXHAUSTED', message: 'Resource has been exhausted (e.g. check quota).' } };
+  const generic400 = { status: 400, error: { status: 'INVALID_ARGUMENT', message: 'Request contains an invalid argument.' } };
+  const firstModel = (refusal, rest) => (model) => (model === 'gemini-3.7-flash' ? refusal : rest);
+
+  try {
+    // N1-N2: the first model is rate-limited, the next takes the request and
+    // refuses it for itself (a private video's bare 400). Not an outage.
+    at(DAY);
+    gemini.generate = firstModel(quota, generic400);
+    let r = await read('Vid_Fix_N1a');
+    check('N1 a 429 followed by the next model\'s plain 400 is not recorded; the reader still gets 502 with nothing charged',
+      r.status === 502 && r.body.charged === 0 && !ops(db, 'gemini_limit'), { status: r.status, body: r.body, row: ops(db, 'gemini_limit') });
+    at(DAY + MIN);
+    const entries = [1, 2].map(i => ({ title: 'Video ' + i, summary: { takeaways: ['a'], fullSummary: 'b' } }));
+    r = await app(env, '/v1/synthesize', { uid: 'g_fixsyn', email: 'fixsyn@example.com', body: { entries } });
+    await settle();
+    check('N2 the same on the text call (Combine)', r.status === 502 && !ops(db, 'gemini_limit'), { status: r.status, row: ops(db, 'gemini_limit') });
+    gemini.generate = null;
+
+    // N3: only the free length check is rate-limited. The read goes on with
+    // the client's length and is served.
+    at(DAY + 2 * MIN);
+    gemini.count = quota;
+    r = await read('Vid_Fix_N3a');
+    gemini.count = null;
+    check('N3 a 429 on the free length check alone is not recorded, and the video is served',
+      r.status === 200 && r.body.charged === 1 && !ops(db, 'gemini_limit'), { status: r.status, charged: r.body.charged, row: ops(db, 'gemini_limit') });
+
+    // N4: a 50-minute video read in two parts; the merge is refused 429 on
+    // every model, so the parts are stitched and the video is served.
+    at(DAY + 3 * MIN);
+    gemini.count = { status: 500, error: { status: 'INTERNAL', message: 'Internal error.' } };
+    let calls = 0;
+    gemini.generate = () => (++calls <= 2 ? null : quota);
+    r = await read('Vid_Fix_N4a', 3000);
+    gemini.count = null; gemini.generate = null;
+    check('N4 a refused merge of a long video is not recorded: the parts are stitched and served',
+      r.status === 200 && r.body.charged === 2 && calls === 5 && !ops(db, 'gemini_limit'),
+      { status: r.status, charged: r.body.charged, calls, row: ops(db, 'gemini_limit') });
+
+    // N5: an extension ID is refused, then added to the list and deployed.
+    at(DAY + 4 * MIN);
+    const from = async (e, origin) => {
+      const res = await worker.fetch(new Request(BASE + '/v1/account', { method: 'POST',
+        headers: { Origin: origin, 'CF-Connecting-IP': '203.0.113.9', 'content-type': 'application/json' },
+        body: JSON.stringify({ installId: 'install_fix_xxxxxxxxxx' }) }), e, ctx);
+      await settle();
+      return res.status;
+    };
+    const refused = await from(env, 'chrome-extension://' + STORE);
+    let page = await renderAdmin(env);
+    const warned = page['svc-ext'];
+    const envAllowed = { ...env, ALLOWED_EXTENSION_IDS: env.ALLOWED_EXTENSION_IDS + ',' + STORE };
+    const works = await from(envAllowed, 'chrome-extension://' + STORE);
+    const st = (await admin(envAllowed, '/admin/stats')).body;
+    page = await renderAdmin(envAllowed);
+    const fixed = page['svc-ext'];
+    check('N5 once the refused ID is on the list, its calls work and the page stops warning about it',
+      refused === 403 && /bad/.test(warned.className) && /Once that ID is allowed, this line turns grey/.test(warned.innerHTML) &&
+      works === 200 && st.health.unknownExtension?.allowedNow === true && !/bad/.test(fixed.className) &&
+      /now in ALLOWED_EXTENSION_IDS, so its calls work and this is fixed/.test(fixed.innerHTML), { warned, fixed, works });
+
+    // N6: Gemini refuses, then a new video is read: the warning turns into a
+    // quiet "looks fixed" line. A video served from the cache would not count.
+    at(DAY + 5 * MIN);
+    gemini.generate = quota;
+    await read('Vid_Fix_N6a');
+    gemini.generate = null;
+    page = await renderAdmin(env);
+    const red = page['svc-gemini'];
+    at(DAY + 5 * MIN + 30000);
+    r = await read('Vid_Fix_N6b');
+    page = await renderAdmin(env);
+    const grey = page['svc-gemini'];
+    check('N6 after a refusal, a new video read turns the Gemini warning into a quiet "looks fixed" line',
+      /bad/.test(red.className) && /Every new video fails while this lasts \(videos already in the shared cache still open\)/.test(red.innerHTML) &&
+      /Once a new video has been read, this line turns grey/.test(red.innerHTML) &&
+      r.status === 200 && !/bad/.test(grey.className) && /refused at least 1 time (today|on \d{4}-\d\d-\d\d) \(UTC\)/.test(grey.innerHTML) &&
+      /so it looks fixed/.test(grey.innerHTML), { red, grey, status: r.status });
+
+    // N7: across midnight UTC. Refusals held back from before midnight do
+    // not join the new day's count, and the page names the day a count is for.
+    const now = new Date(realNow());
+    const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 3) - realNow();
+    const dayBefore = new Date(realNow() + midnight - DAY).toISOString().slice(0, 10);
+    const dayAfter = new Date(realNow() + midnight).toISOString().slice(0, 10);
+    gemini.generate = quota;
+    at(midnight - 30000); await read('Vid_Fix_N7a'); // written, the day before
+    const total0 = ops(db, 'gemini_limit').n;
+    at(midnight - 10000); await read('Vid_Fix_N7b'); // held back, the day before
+    at(midnight + 15000); await read('Vid_Fix_N7c'); // held back, the new day
+    const day0 = ops(db, 'gemini_limit_day');
+    page = await renderAdmin(env);
+    const lateNight = page['svc-gemini'].innerHTML;
+    at(midnight + 60000); await read('Vid_Fix_N7d'); // written, with the two held back
+    gemini.generate = null;
+    const day1 = ops(db, 'gemini_limit_day'), total1 = ops(db, 'gemini_limit').n;
+    page = await renderAdmin(env);
+    const newDay = page['svc-gemini'].innerHTML;
+    check('N7 across midnight UTC the day count starts again at 1, and the page says which day a count is for',
+      day0.detail === dayBefore && day0.n === 1 && day1.detail === dayAfter && day1.n === 1 && total1 === total0 + 3 &&
+      lateNight.includes('Refused at least 1 time on ' + dayBefore + ' (UTC)') && newDay.includes('Refused at least 1 time today (UTC)'),
+      { dayBefore, dayAfter, day0, day1, total0, total1, lateNight, newDay });
+  } finally {
+    Date.now = realNow;
+    gemini.generate = null; gemini.count = null;
+  }
 }
 
 console.log(`\n${passed}/${passed + failed} passed`);

@@ -219,7 +219,7 @@ export default {
   async fetch(request, env, ctx) {
     const origin = request.headers.get('Origin') || '';
 
-    if (request.method === 'OPTIONS') return preflight(origin, env);
+    if (request.method === 'OPTIONS') return preflight(origin, env, ctx);
 
     const url = new URL(request.url);
 
@@ -248,7 +248,11 @@ export default {
     // Origin is a CORS control, not authentication: it stops a malicious page
     // driving a victim's browser here, but any non-browser client sets it at
     // will. Everything past this point assumes the caller is unauthenticated.
-    if (!allowedOrigin(origin, env)) return json({ error: 'FORBIDDEN_ORIGIN' }, 403, origin, env);
+    // A refused extension ID is noted for the admin page (noteUnknownExtension).
+    if (!allowedOrigin(origin, env)) {
+      ctx.waitUntil(noteUnknownExtension(env, origin));
+      return json({ error: 'FORBIDDEN_ORIGIN' }, 403, origin, env);
+    }
 
     const clientIp = request.headers.get('CF-Connecting-IP');
     // Cloudflare's edge always sets this. Its absence leaves the edge throttle
@@ -777,6 +781,10 @@ async function measureDuration(env, videoId) {
     console.error('duration unmeasured', videoId, err && err.message);
     return null;
   }
+  // A refusal here for billing, a quota or the key is not noted on the admin
+  // page. countTokens has rate limits of its own, so its 429 says nothing
+  // about reading videos, and the read goes on with the client's length
+  // either way. The generate call that follows notes a real outage.
   if (videoUnreadable(r) || (genericRefusal(r) && await measuringWorks(env))) {
     throw upstreamError('VIDEO_UNAVAILABLE', false);
   }
@@ -1007,7 +1015,7 @@ async function produce(env, ctx, o) {
     const settled = await Promise.allSettled(parts.map((win, i) => {
       const spans = o.spans.filter(([a, b]) => b > win[0] && a < win[1]);
       const extra = partLine(win, i, parts.length) + hotspotLine(spans);
-      return callGemini(url, env.GEMINI_API_KEY, extra, spans, meters[i], VIDEO_FPS, null,
+      return callGemini(url, env, extra, spans, meters[i], VIDEO_FPS, null,
         parts.length === 1 ? o.measuredSec : null, win, stop);
     }));
     const meter = sumMeters(meters);
@@ -1164,7 +1172,7 @@ async function handleSynthesize(body, env, origin, who) {
     if (cap !== true) throw dailyRefusal(cap, pool);
     let out;
     try {
-      out = await callGeminiText(SYNTH_PROMPT(entries.length) + '\n\nSOURCES:\n' + sources, env.GEMINI_API_KEY, meter);
+      out = await callGeminiText(SYNTH_PROMPT(entries.length) + '\n\nSOURCES:\n' + sources, env, meter);
     } catch (err) {
       billed = Boolean(err.billed);
       if (billed) await env.CACHE.put(failKey, '1', { expirationTtl: FAIL_TTL }).catch(() => {});
@@ -1379,11 +1387,15 @@ async function handleWebhook(request, env) {
   try { evt = JSON.parse(raw); } catch { return new Response('bad json', { status: 400 }); }
   const type = String(evt.type || '');
   // Signed with our secret but for another business: a test endpoint's
-  // secret pasted into live, or the other way round. Noted, so the admin page
-  // shows webhooks arriving that change nothing.
+  // secret pasted into live, or the other way round. Refused rather than
+  // answered 200, so Dodo's log shows the delivery as failed and keeps
+  // retrying (about a day), and "Recover failed messages" can send it again
+  // once the setting is fixed. Noted for the admin page too. No ids in the
+  // reply: Dodo shows it in its log.
   if (evt.business_id !== env.DODO_BUSINESS_ID) {
+    console.error('webhook for another Dodo business refused', type);
     await noteOps(env, 'webhook_other_business', type);
-    return new Response('ignored');
+    return new Response('wrong business', { status: 409 });
   }
 
   const d = evt.data || {};
@@ -1488,12 +1500,77 @@ async function customerLinked(env, customerId) {
 // Both tables come from migrations/0010. Until it has run every write here
 // fails quietly into the log, and payments behave exactly as before.
 
-async function noteOps(env, key, detail) {
+async function noteOps(env, key, detail, by = 1) {
   await env.DB.prepare(
-    `INSERT INTO ops_state (key, at, detail, n) VALUES (?1, ?2, ?3, 1)
-     ON CONFLICT(key) DO UPDATE SET at = ?2, detail = ?3, n = ops_state.n + 1`
-  ).bind(key, Date.now(), detail == null ? null : String(detail).slice(0, 200)).run()
+    `INSERT INTO ops_state (key, at, detail, n) VALUES (?1, ?2, ?3, ?4)
+     ON CONFLICT(key) DO UPDATE SET at = ?2, detail = ?3, n = ops_state.n + ?4`
+  ).bind(key, Date.now(), detail == null ? null : String(detail).slice(0, 200), by).run()
     .catch(e => console.error('ops note failed', key, e && e.message));
+}
+
+// Some notes can come with every request: calls from an extension the server
+// does not allow, or Gemini refusing every video while billing is off. Those
+// are written at most once a minute per key in each Worker instance, and the
+// ones in between are added to the next write, so a flood costs a few D1
+// writes a minute rather than one per request. `max` bounds how many keys one
+// instance tracks, which bounds the writes when every request names a new
+// key. Counts can come out low (the last minute's may never be written),
+// never high, so the admin page says "at least".
+const OPS_EVERY_MS = 60 * 1000;
+function opsDue(seen, key, max) {
+  const now = Date.now();
+  const s = seen.get(key);
+  if (s && now - s.at < OPS_EVERY_MS) { s.skipped++; return 0; }
+  if (!s && seen.size >= max) {
+    for (const [k, v] of seen) if (now - v.at >= OPS_EVERY_MS) seen.delete(k);
+    if (seen.size >= max) return 0;
+  }
+  seen.set(key, { at: now, skipped: 0 });
+  return 1 + (s ? s.skipped : 0);
+}
+
+// The store copy runs under a different extension ID from the owner's
+// unpacked one. Missing from ALLOWED_EXTENSION_IDS, every call from it is
+// refused, and its users (the store reviewer first) cannot read one video.
+// So a refused call from something shaped like an extension ID is logged and
+// shown on /admin. Only that shape counts: a website's origin is not ours to
+// report on. Anyone can send any Origin, so this is a hint for the owner and
+// never changes the reply.
+const EXTENSION_ORIGIN_RE = /^chrome-extension:\/\/([a-p]{32})$/;
+const unknownExtensionsSeen = new Map();
+async function noteUnknownExtension(env, origin) {
+  const m = EXTENSION_ORIGIN_RE.exec(origin);
+  if (!m) return;
+  console.error('refused a call from extension', m[1], '- not in ALLOWED_EXTENSION_IDS');
+  const by = opsDue(unknownExtensionsSeen, m[1], 20);
+  if (by) await noteOps(env, 'unknown_extension', m[1], by);
+}
+
+// Every video runs on one Gemini key, so a spend cap, a used-up quota,
+// prepaid credit at zero, billing turned off or a bad key stops every video
+// at once. The admin page shows the last refusal and how many there were on
+// its UTC day: gemini_limit_day holds the day in detail and starts counting
+// again when the day changes. Refusals held back since the last write came
+// after it, so they join today's count only when that write was today too;
+// otherwise some may belong to an earlier day and today's count starts at 1.
+const geminiLimitsSeen = new Map();
+async function noteGeminiLimit(env, detail) {
+  console.error('gemini refused for billing or limits', detail);
+  const prev = geminiLimitsSeen.get('gemini');
+  const prevAt = prev ? prev.at : null;
+  const by = opsDue(geminiLimitsSeen, 'gemini', 1);
+  if (!by) return;
+  const today = dayKey();
+  const todayBy = prevAt !== null && dayKey(prevAt) === today ? by : 1;
+  await Promise.all([
+    noteOps(env, 'gemini_limit', detail, by),
+    env.DB.prepare(
+      `INSERT INTO ops_state (key, at, detail, n) VALUES ('gemini_limit_day', ?1, ?2, ?3)
+       ON CONFLICT(key) DO UPDATE SET at = ?1, detail = ?2,
+         n = CASE WHEN ops_state.detail = ?2 THEN ops_state.n + ?3 ELSE ?3 END`
+    ).bind(Date.now(), today, todayBy).run()
+      .catch(e => console.error('ops note failed', 'gemini_limit_day', e && e.message)),
+  ]);
 }
 
 // One row per payment that took money and reached no account, so the admin
@@ -1831,7 +1908,10 @@ async function mergeParts(results, parts, env, meter, deadline = Infinity) {
     // rather than throwing the video away.
     const leash = Math.min(MERGE_TIMEOUT_MS, deadline - Date.now());
     if (leash < MERGE_MIN_MS) throw new Error('no time left to merge');
-    const merged = await callGeminiText(MERGE_PROMPT(withWin, totalSec), env.GEMINI_API_KEY, m, MERGE_SCHEMA, leash);
+    // Not noted on the admin page (note = false): a refused merge stitches
+    // the parts below, so the video is still served. The parts' own calls
+    // note a real outage.
+    const merged = await callGeminiText(MERGE_PROMPT(withWin, totalSec), env, m, MERGE_SCHEMA, leash, false);
     Object.assign(meter, sumMeters([meter, m]));
     if (!Array.isArray(merged.takeaways) || typeof merged.fullSummary !== 'string'
       || !merged.fullSummary.trim() || !merged.takeaways.some(t => String(t).trim())) throw new Error('merge shape');
@@ -1851,16 +1931,54 @@ async function mergeParts(results, parts, env, meter, deadline = Infinity) {
   return { summary, chapters, clips };
 }
 
-async function callGeminiText(prompt, apiKey, meter = null, schema = SYNTH_SCHEMA, timeoutMs = GEMINI_TIMEOUT_MS) {
+// Gemini refusing the account rather than this one request. Google's answers
+// for those (AI Studio docs, "Troubleshooting" and "API errors", read 26 Dec
+// 2026): 429 RESOURCE_EXHAUSTED for rate limits and quotas, 402 for prepaid
+// credit used up, 403 PERMISSION_DENIED for a billing problem, a leaked key
+// or a project denied access, 401 for a key that is invalid or expired, and
+// 400 FAILED_PRECONDITION or INVALID_ARGUMENT whose message names billing or
+// the API key ("API key not valid. Please pass a valid API key."). The bare
+// 400 "Request contains an invalid argument." is what a private or removed
+// video gets (genericRefusal): no status and no word below matches it.
+const LIMIT_HTTP = new Set([401, 402, 403, 429]);
+const LIMIT_STATUSES = new Set(['RESOURCE_EXHAUSTED', 'PERMISSION_DENIED', 'UNAUTHENTICATED']);
+const LIMIT_WORDS_RE = /billing|quota|exhausted|spend|prepa(?:y|id)|depleted|\bapi[ _]?key/i;
+
+// What the admin page shows for a refusal of the account: the HTTP status,
+// Gemini's status and the start of its message. null when the refusal is
+// about this request alone. Links are taken out, because Gemini's message
+// can repeat the video's address, and nothing about a user or a video is kept.
+function limitDetail(http, status, message) {
+  const msg = typeof message === 'string' ? message : '';
+  if (!LIMIT_HTTP.has(http) && !LIMIT_STATUSES.has(status) && !LIMIT_WORDS_RE.test(msg)) return null;
+  const said = msg.replace(/\S*:\/\/\S*/g, '[link]')
+    .replace(/\b(?:www\.|m\.)?youtu(?:be\.com|\.be)\/\S*/gi, '[link]')
+    .replace(/\bv=[\w-]{11}/g, 'v=[video]')
+    .replace(/AIza[\w-]{10,}/g, '[key]')
+    .replace(/\s+/g, ' ').trim();
+  return `HTTP ${http} ${status || '-'}: ${said.slice(0, 120)}`;
+}
+
+// The same, from the text of a Gemini error reply.
+function geminiLimit(http, text) {
+  let e = null;
+  try { e = JSON.parse(text).error; } catch { e = null; }
+  return limitDetail(http, e && typeof e.status === 'string' ? e.status : null, e && e.message);
+}
+
+// `note` false: a refusal is not shown on the admin page. The merge of a long
+// video's parts passes it, because a failed merge stitches the parts and the
+// video is still served.
+async function callGeminiText(prompt, env, meter = null, schema = SYNTH_SCHEMA, timeoutMs = GEMINI_TIMEOUT_MS, note = true) {
   const body = JSON.stringify({
     contents: [{ parts: [{ text: prompt }] }],
     generationConfig: { temperature: 0.4, maxOutputTokens: 4096,
       responseMimeType: 'application/json', responseSchema: schema },
   });
-  let res;
+  let res, limit = null, seen = '';
   for (const m of MODEL_CHAIN) {
     try {
-      res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`,
+      res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${env.GEMINI_API_KEY}`,
         { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(timeoutMs) });
     } catch (err) {
       // A hung upstream must come back as a failure the caller can refund,
@@ -1870,10 +1988,19 @@ async function callGeminiText(prompt, apiKey, meter = null, schema = SYNTH_SCHEM
       throw upstreamError('UPSTREAM_TIMEOUT', false);
     }
     if (!CAPACITY_STATUSES.has(res.status)) break;
+    // A quota or spend cap answers 429 on every model. Read now, it is not
+    // lost when the next model answers 503 or 404 instead.
+    if (res.status === 429) { seen = await res.text().catch(() => ''); limit = geminiLimit(429, seen) || limit; }
     console.error('gemini capacity (synthesis)', m, res.status, 'trying next model');
   }
   if (!res.ok) {
     console.error('gemini text error', res.status);
+    // An earlier model's 429 counts only when the last model was out of
+    // capacity too. A last model that answered something else took the
+    // request, so the account was not blocked.
+    limit = geminiLimit(res.status, res.bodyUsed ? seen : await res.text().catch(() => ''))
+      || (CAPACITY_STATUSES.has(res.status) ? limit : null);
+    if (limit && note) await noteGeminiLimit(env, limit);
     throw upstreamError(`GEMINI_${res.status}`, false);
   }
   const data = await res.json();
@@ -1892,7 +2019,7 @@ async function callGeminiText(prompt, apiKey, meter = null, schema = SYNTH_SCHEM
 
 // `stop` is the read's deadline. Given one, it replaces the per-call timeout,
 // and a call it ends is reported as TIMEOUT.
-async function callGemini(videoUrl, apiKey, extra, spans = [], meter = null, fps = VIDEO_FPS, model = null, knownSec = null, win = [0, SEGMENT_SECONDS], stop = null) {
+async function callGemini(videoUrl, env, extra, spans = [], meter = null, fps = VIDEO_FPS, model = null, knownSec = null, win = [0, SEGMENT_SECONDS], stop = null) {
   // An explicit model is for measurement and must not silently switch.
   const chain = model ? [model] : MODEL_CHAIN;
   const body = JSON.stringify({
@@ -1914,11 +2041,11 @@ async function callGemini(videoUrl, apiKey, extra, spans = [], meter = null, fps
     },
   });
 
-  let res, used;
+  let res, used, limit = null, seen = '';
   for (const m of chain) {
     used = m;
     try {
-      res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`,
+      res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${env.GEMINI_API_KEY}`,
         { method: 'POST', headers: { 'content-type': 'application/json' }, body,
           signal: stop || AbortSignal.timeout(VIDEO_PART_TIMEOUT_MS) });
     } catch (err) {
@@ -1929,14 +2056,24 @@ async function callGemini(videoUrl, apiKey, extra, spans = [], meter = null, fps
       throw upstreamError(stop && stop.aborted ? 'TIMEOUT' : 'UPSTREAM_TIMEOUT', false);
     }
     if (!CAPACITY_STATUSES.has(res.status)) break;
+    // A quota or spend cap answers 429 on every model. Read now, it is not
+    // lost when the next model answers 503 or 404 instead.
+    if (res.status === 429) { seen = await res.text().catch(() => ''); limit = geminiLimit(429, seen) || limit; }
     console.error('gemini capacity', m, res.status, 'trying next model');
   }
   if (meter) meter.model = used;
 
   if (!res.ok) {
-    const detail = await res.text().catch(() => '');
+    const detail = res.bodyUsed ? seen : await res.text().catch(() => '');
     // Never surface the upstream body — it can echo the key back.
     console.error('gemini error', res.status, detail.slice(0, 400));
+    // Billing, a quota or the key: every new video fails until the owner
+    // acts, so the admin page says so (noteGeminiLimit). An earlier model's
+    // 429 counts only when the last model was out of capacity too: a last
+    // model that answered something else (a private video's bare 400, a 500)
+    // took the request, so the account was not blocked.
+    limit = geminiLimit(res.status, detail) || (CAPACITY_STATUSES.has(res.status) ? limit : null);
+    if (limit) await noteGeminiLimit(env, limit);
     throw upstreamError(`GEMINI_${res.status}`, false);
   }
 
@@ -2152,7 +2289,7 @@ async function handleAdmin(request, env, url) {
           const parts = segmentsFor(sec);
           const meters = parts.map(() => ({ in: 0, out: 0 }));
           const results = await Promise.all(parts.map((win, i) =>
-            callGemini(yt, env.GEMINI_API_KEY, partLine(win, i, parts.length), [], meters[i], fps, model,
+            callGemini(yt, env, partLine(win, i, parts.length), [], meters[i], fps, model,
               parts.length === 1 ? sec : null, win)));
           const total = sumMeters(meters);
           const result = await mergeParts(results, parts, env, total);
@@ -2163,7 +2300,7 @@ async function handleAdmin(request, env, url) {
         }
       }
       try {
-        const result = await callGemini(`https://www.youtube.com/watch?v=${v}`, env.GEMINI_API_KEY, '', [], meter, fps, model);
+        const result = await callGemini(`https://www.youtube.com/watch?v=${v}`, env, '', [], meter, fps, model);
         return jsonRes({ videoId: v, fps, model, ms: Date.now() - started, usage: meter, result });
       } catch (err) {
         return jsonRes({ videoId: v, fps, error: err.message, usage: meter }, 502);
@@ -2404,7 +2541,7 @@ async function adminLink(env, paymentId, email, force) {
   // one the customer uses today cannot be told from here, and a wrong guess
   // gives their credits to someone else.
   if (accts.length > 1) {
-    return { ok: false, reason: `${accts.length} Roughcut accounts have signed in as ${want}, so this page cannot tell which one is the customer's. Nothing was linked. Refund this payment in Dodo and ask the customer to buy again from Roughcut while signed in with the Google account they use now. If it is a Starter, Pro or Max payment, also cancel its subscription in Dodo (Subscriptions → that subscription → Cancel), or it renews next month` };
+    return { ok: false, reason: `${accts.length} Roughcut accounts have signed in as ${want}, so this page cannot tell which one is the customer's. Nothing was linked. Refund this payment in Dodo and ask the customer to buy again from Roughcut while signed in with the Google account they use now. If it is a Starter, Standard or Pro payment, also cancel its subscription in Dodo (Subscriptions → that subscription → Cancel), or it renews next month` };
   }
   const acct = accts[0];
   const prior = await env.DB.prepare('SELECT customer_id FROM links WHERE uid = ?').bind(acct.uid).first();
@@ -2478,6 +2615,7 @@ async function statsJson(env) {
     month: { key: monthKey(), freeUsers: freeUsers ? freeUsers.n : 0, cost: sum(month, 'cost') },
     strandedPurchases: stranded ? stranded.n : 0,
     payments: await paymentHealth(env),
+    health: await serviceHealth(env),
     allTime: { calls: sum(rows, 'calls'), hits: sum(rows, 'hits'), cost: sum(rows, 'cost') },
     daily: rows.slice(0, 30),
     freeCredits: FREE_CREDITS,
@@ -2506,6 +2644,38 @@ async function paymentHealth(env) {
   };
 }
 
+// For the admin page: calls refused for an extension ID the server does not
+// allow (noteUnknownExtension), and Gemini refusing for billing or limits
+// (noteGeminiLimit). ready is false until migrations/0010 has run.
+async function serviceHealth(env) {
+  const [rows, read] = await Promise.all([
+    env.DB.prepare(
+      "SELECT key, at, detail, n FROM ops_state WHERE key IN ('unknown_extension', 'gemini_limit', 'gemini_limit_day')"
+    ).all().catch(() => null),
+    // The last new video Gemini read and we stored (recordAnalysis). The cron
+    // keeps a day of these, which covers the 24 hours the Gemini warning
+    // looks back.
+    env.DB.prepare('SELECT MAX(created_at) AS at FROM analyses').first().catch(() => null),
+  ]);
+  const row = (key) => {
+    const r = rows && (rows.results || []).find(x => x.key === key);
+    return r ? { at: new Date(r.at).toISOString(), what: r.detail, count: r.n } : null;
+  };
+  const ext = row('unknown_extension');
+  // The row keeps only the last refused ID. Once that ID is on the list (and
+  // deployed), its calls work, so the page stops warning about it.
+  if (ext) ext.allowedNow = allowedOrigin(`chrome-extension://${ext.what}`, env);
+  return {
+    ready: Boolean(rows),
+    unknownExtension: ext,
+    geminiLimit: row('gemini_limit'),
+    // what is the UTC day the count belongs to.
+    geminiLimitDay: row('gemini_limit_day'),
+    // A new video read after the last refusal means Gemini works again.
+    lastVideoRead: read && read.at ? new Date(read.at).toISOString() : null,
+  };
+}
+
 // Free: Gemini's countTokens reports what a request would cost without running it.
 async function countVideoTokens(videoId, endSec, apiKey, fps, model) {
   const res = await fetch(
@@ -2524,9 +2694,11 @@ async function countVideoTokens(videoId, endSec, apiKey, fps, model) {
   const body = await res.json().catch(() => ({}));
   // The message is what tells a video Google cannot open from a request it
   // refused for another reason. It only reaches logs and /admin/count.
+  // status is Gemini's own (RESOURCE_EXHAUSTED, INVALID_ARGUMENT, …).
   if (!res.ok) {
     const message = body && body.error && typeof body.error.message === 'string' ? body.error.message.slice(0, 300) : null;
-    return { error: res.status, message };
+    const status = body && body.error && typeof body.error.status === 'string' ? body.error.status : null;
+    return { error: res.status, status, message };
   }
   return { totalTokens: body.totalTokens, byModality: body.promptTokensDetails || null };
 }
@@ -2543,8 +2715,10 @@ function nextMonthStart() {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
 }
 
-function dayKey() {
-  return new Date().toISOString().slice(0, 10);
+// The UTC day of `ms` (default now). Read from Date.now() so a test that
+// moves the clock moves the day with it.
+function dayKey(ms = Date.now()) {
+  return new Date(ms).toISOString().slice(0, 10);
 }
 
 // When dayKey() next changes, and with it the daily caps.
@@ -2697,8 +2871,11 @@ function corsHeaders(origin, env) {
   };
 }
 
-function preflight(origin, env) {
-  if (!allowedOrigin(origin, env)) return new Response(null, { status: 403 });
+function preflight(origin, env, ctx) {
+  if (!allowedOrigin(origin, env)) {
+    ctx.waitUntil(noteUnknownExtension(env, origin));
+    return new Response(null, { status: 403 });
+  }
   return new Response(null, { status: 204, headers: corsHeaders(origin, env) });
 }
 

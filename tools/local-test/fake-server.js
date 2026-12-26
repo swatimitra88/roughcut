@@ -162,7 +162,12 @@ http.createServer(async (req, res) => {
       if (entries.length < 2) return send(res, 400, { error: 'NEED_TWO_VIDEOS' });
       if (entries.length > 12) return send(res, 400, { error: 'TOO_MANY_VIDEOS' });
       const a = acct(uid);
-      const call = { path: url.pathname, uid, videoIds: entries.map(e => e && e.videoId), charged: 0 };
+      // fields: what each entry carried, so a test can prove Combine sends only
+      // the title and the summary text the real server reads.
+      const call = {
+        path: url.pathname, uid, videoIds: entries.map(e => e && e.videoId), charged: 0,
+        fields: entries.map(e => ({ entry: Object.keys(e || {}).sort(), summary: Object.keys((e && e.summary) || {}).sort() })),
+      };
       calls.push(call);
       if (failures.get('*')) return refusal(res, failures.get('*'), uid);
       if (a.free < 1) return send(res, 402, { error: 'LIMIT_REACHED', needed: 1, charged: 0, account: summaryFor(uid, true) });

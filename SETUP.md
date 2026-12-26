@@ -3,6 +3,11 @@
 Everything here has to happen in this order. The order is not a preference —
 each step produces a value the next one needs.
 
+One exception: section 6, *Go live on payments*, comes **after** the store
+approves the item and before you press Publish. Do sections 7 and 8 and
+*Before you submit — verify* first, and submit while checkout is still in
+Dodo's test mode.
+
 **No video runs until steps 1 to 4 are done**, free or paid. Every video needs
 a Google sign-in, and until then the extension has no Google client to sign in
 against: the panel says sign-in isn't set up, and only saved summaries open.
@@ -270,6 +275,12 @@ balance before and after.
 
 ## 6. Go live on payments
 
+**When:** after the store approves the item, and before you press Publish
+(LAUNCH-CHECKLIST, *Before real money*). While the review runs, checkout must
+stay in test mode: the reviewer instructions in `store/listing.md` say
+nothing is charged. So submit first, with *Publish automatically* unticked
+(LAUNCH-CHECKLIST S17), and come back here once the item is approved.
+
 The Worker still points at Dodo's **test** mode (`DODO_MODE = "test"`), so real cards
 are never charged — that is this section's job to change. Dodo's own side is already done:
 
@@ -338,12 +349,21 @@ apply again if it ever went back in.
    sent. If it says Dodo would not list the webhooks, check those three by
    hand in Dodo → Developer → Webhooks and keep a screenshot.
 5. Make one real Pack purchase from a Google account that is not yours (a
-   friend's, or a second account of yours), then refund it from Dodo. Within
-   a minute the panel must show the Pack's credits, and within a few minutes
-   the admin page must show **Last webhook from Dodo** a few minutes ago at
-   most and **Last purchase linked … (by webhook)**. *By backup check* still
-   there after ten minutes means the webhook did not deliver: go back to
-   step 1.
+   friend's, or a second account of yours). Within a minute the panel must
+   show the Pack's credits, and within a few minutes the admin page must show
+   **Last webhook from Dodo** a few minutes ago at most and **Last purchase
+   linked … (by webhook)**. *By backup check* still there after ten minutes
+   means the webhook did not deliver: go back to step 1. In Dodo → Developer →
+   Webhooks → the live endpoint → **Logs**, the purchase's messages must show
+   200. A 409 *wrong business* there is the fault under *Dodo's webhook log
+   shows 409 "wrong business"* (Operations).
+6. Refund that purchase with *A customer asks for a refund* (Operations),
+   steps 5 and 6. Dodo does not take the Pack's credits back by itself, so
+   step 6 matters. Dodo pays refunds out of your Dodo balance, and a first
+   live payment adds less than its price to it (tax and fees come off), so a
+   full refund of this first $6 may be refused. If it is, refund part of it,
+   or wait until other payments raise the balance (Payouts → Balances). Either
+   way, refund within 30 days: after that Dodo's dashboard refuses.
 
 ---
 
@@ -355,10 +375,14 @@ an email address and a Google account ID from everyone, and the dashboard's
 a nit. `store/listing.md` has the exact text.
 
 - **Privacy policy URL**: `https://rough-cut.in/privacy`
-- Declare collection of **personally identifiable information** (the email
-  address and Google account ID of every user) and **website content** (the
-  ID of each video sent for analysis, and the titles and summaries sent to
-  Combine)
+- Tick exactly the four data types `store/listing.md` lists, each with the
+  reason written there: **Personally identifiable information** (the email
+  address and Google account ID of every user), **Website content** (the ID,
+  length and replay timings of each video sent for analysis, and the titles
+  and summaries sent to Combine), **Web history** (which YouTube videos each
+  account analyzed, and when) and **Financial and payment information** (the
+  plan, credit balance and Dodo's customer and payment IDs; card details go
+  to Dodo, never to Roughcut)
 - Leave **Location** unticked. The IP address is used only by Cloudflare's
   rate limiter and is not stored, not even as a hash, once the new Worker is
   deployed and *Migration, once* has run.
@@ -375,7 +399,35 @@ a nit. `store/listing.md` has the exact text.
 - Certify the three Limited Use statements
 - Fill in the **test instructions** with the block in `store/listing.md`.
   Reviewers now meet the sign-in on their first video, so tell them any
-  Google account works and that no purchase is needed.
+  Google account works and that no purchase is needed. The block names two
+  short public videos. Before you submit, summarize both once on the live
+  server from your own account, after the last server deploy (*Before you
+  submit — verify*, step 6).
+
+### Trader details and the contact email
+
+EU law makes the Chrome Web Store ask every publisher whether they are a
+**trader** (selling as a business) or a non-trader. Roughcut sells plans, so
+expect to be a trader; Google says the choice is yours to make. A trader
+gives a legal name, an address and a phone number. Google checks the phone
+by SMS, and shows these details publicly at the bottom of the store listing.
+An item that sells anything must show a physical address anyway.
+
+1. **Decide first** what you are happy to publish, because it stays on the
+   listing: a business or virtual-office address rather than your home, and
+   a phone number you can keep for years and that receives SMS, for example
+   a separate SIM. Changing the phone, the name or the country later means
+   doing verification again.
+2. Developer Dashboard → **Account**: declare **Trader** and complete the
+   verification. It is free but needs a Google payments profile. Only the
+   Google account that starts the verification can finish or edit it, so
+   use the one you will keep.
+3. **Contact email**: set it to `support@rough-cut.in`, but only once a test
+   mail to that address has been seen arriving (LAUNCH-CHECKLIST S12). The
+   store mails a verification link to it; click it.
+
+**Passes when:** the Account page shows the trader details verified, and
+they are the address and phone you chose (LAUNCH-CHECKLIST S15 and S12b).
 
 ### The Store listing tab, which is a separate rejection
 
@@ -402,6 +454,12 @@ Run that after any edit under `site/public/`. The privacy URL above, the
 at this deployment. Deploy it before brand verification (step 3.7) and before
 you submit, because both Google's check and the store reviewer read the live
 privacy page, and it must already say that every user signs in.
+
+The privacy page dated 26 December 2026 says Roughcut uses Google's **paid**
+Gemini service. Deploy it only after Gemini billing is on (LAUNCH-CHECKLIST
+S11), or the page says something untrue. **Passes when:**
+`https://rough-cut.in/privacy` shows *Last updated 26 December 2026*
+(LAUNCH-CHECKLIST S11b).
 
 ---
 
@@ -452,7 +510,8 @@ With the published ID allowlisted and the Worker deployed:
    a reload, and within a few minutes the admin page shows *Setup check (test
    mode): nothing to fix*, *Last webhook from Dodo* a few minutes ago at most,
    and *Last purchase linked … (by webhook)*. A 200 in Dodo's delivery log is
-   not enough on its own.
+   not enough on its own. A 409 *wrong business* there is the fault under
+   *Dodo's webhook log shows 409 "wrong business"* (Operations).
 4. Sign in on a **second browser profile** with the same Google account.
    Confirm the plan is there and that the free credits match the first
    profile: in the popup, hover the plan line. It should read "… paid · 4 of 5
@@ -465,6 +524,18 @@ With the published ID allowlisted and the Worker deployed:
    status or the scopes are wrong (steps 3.2 and 3.6). The consent screen
    should say Roughcut; if it shows only the domain, brand verification
    (step 3.7) is not published yet.
+6. After the last server deploy, summarize the two videos named in the test
+   instructions in `store/listing.md`, once each, from your own account.
+   This proves both work for the reviewer, and stores them in the shared
+   cache, so the reviewer's summaries come back in seconds. **Passes when:**
+   both summaries show. The first time, the credit count drops by 1 for
+   each (both are under 31 minutes). If the panel says *Already yours · no
+   credits needed* instead (you summarized it before), the count stays the
+   same and the summary showing is the pass. A server deploy can empty the
+   cache, so do it again after any later deploy. On that repeat, first
+   delete both from your library (popup → the bin on each row → *Delete?*),
+   or use the second browser profile from step 4. A summary your library
+   shows by itself never asks the server, so it proves nothing.
 
 ---
 
@@ -491,10 +562,38 @@ intact at Dodo. From `worker/`:
 npm run db:backup
 ```
 
-writes `backups/roughcut-<date>.sql` (git-ignored, because it contains email
-addresses). Run it before any migration and after the first real purchases.
-Applied so far: 0007 and 0008 (sign-in), 0009 (claim charges, 13 Dec 2026).
-0010 (payment health, below) is the next one.
+writes `backups/roughcut-<date>.sql` (git-ignored, because it contains
+customers' email addresses). Run it before every change you make to the
+database yourself: each migration, each account deletion, and any
+`wrangler d1 execute` that writes. The privacy page says we do. Run it also
+after the first real purchases. Applied so far: 0007 and 0008 (sign-in),
+0009 (claim charges, 13 Dec 2026). 0010 (payment health, below) is the next
+one.
+
+A backup is customer data, so:
+
+- Keep backups only on this Mac, in `worker/backups/`. Never email, upload,
+  share or commit one, and don't copy them into a cloud folder.
+- On the 1st of each month, from `worker/`, make a fresh backup, then list
+  the backups older than 50 days, then delete them:
+
+  ```bash
+  npm run db:backup
+  find backups -name 'roughcut-*.sql' -mtime +50
+  find backups -name 'roughcut-*.sql' -mtime +50 -delete
+  ```
+
+  The privacy page promises no backup is kept past 90 days. Why 50 and not
+  90: this runs only once a month, so a backup that is 50 days old today is
+  about 81 days old at the next clean-up. That leaves a week to spare if you
+  run it late. The fresh backup first means one recent copy always stays.
+  The first `find` shows what the second deletes. Deleted is gone, so check
+  the list first. The copy of `wrangler.toml` in the same folder (section 2)
+  holds no customer data; keep it.
+- If you ever load a backup back into the database, every account deleted
+  since that backup comes back. Run `scripts/delete-account.sh` again for
+  each of them (the requests are in your support@ mail), or the privacy
+  page's promise is broken.
 
 **Migration, once.** Right after the first deploy of the Worker that requires
 sign-in, and before you deploy the site, from `worker/`:
@@ -575,7 +674,7 @@ writes anyway:
    Roughcut accounts have used that address it links nothing, because it
    cannot tell which is theirs: refund the payment in Dodo and ask the
    customer to buy again from Roughcut while signed in with the Google account
-   they use now. If the row says *subscription* (Starter, Pro or Max), also
+   they use now. If the row says *subscription* (Starter, Standard or Pro), also
    cancel that subscription in Dodo (Subscriptions → that subscription →
    Cancel), or it renews next month and the same thing happens again.
 4. If it says the account already follows another Dodo customer, two first
@@ -599,13 +698,212 @@ Press **Dismiss** on any *could not be linked* line once it is dealt with,
 including test purchases after the switch to live. A 401 in Dodo's webhook log means
 the signing secret on the server is not that endpoint's: copy the endpoint's
 Signing secret from Dodo and run `npx wrangler secret put DODO_WEBHOOK_SECRET`
-again.
+again. A 409 *wrong business* is a different fault: see *Dodo's webhook log
+shows 409 "wrong business"* below.
+
+**A customer asks for a refund.** What rough-cut.in/refunds promises, and so
+what you do:
+
+- A **first payment**, asked about within **7 days** of paying, with
+  **fewer than 5 credits** of it used: refund it in full, no questions.
+- A **renewal**: not refunded. Cancel the plan at the next billing date
+  instead, so they are not charged again. Their credits stay usable until
+  then.
+- **Charged by mistake, charged twice, or a failure on our side**: put it
+  right, whatever the date: a refund, or the credits back.
+- If the law where they live gives them more (a longer or unconditional
+  right to cancel), that wins.
+
+The server does nothing when a payment is refunded or disputed, and Dodo
+does not take the credits back by itself (its docs say so for credit packs;
+check the balance for plans too). So removing the credits, step 6, is yours.
+There is no Roughcut tool for any of this yet; everything below is in the
+Dodo dashboard, mostly on one page: **Sales → Customers**, search the email,
+open the customer.
+
+1. **Find the payment.** Search **Sales → Customers** for the email they
+   wrote from (the refund page asks them to write from the address they paid
+   with) and open the customer. **Transactions History** lists their
+   payments, with the date, the amount, and *one-time* (the Pack) or
+   *subscription* (Starter, Standard or Pro). If no customer has that email,
+   they paid with another address. Ask for the payment ID on their receipt
+   email (it starts `pay_`), or find it from the Google email they sign in to
+   Roughcut with, from `worker/`:
+
+   ```bash
+   npx wrangler d1 execute roughcut --remote --command "SELECT p.payment_id FROM purchases p JOIN accounts a ON a.uid = p.uid WHERE a.email = '<their Google email>'"
+   ```
+
+   It only reads. Then open
+   `https://roughcut-api.roughcut-aria.workers.dev/admin/dodo-lookup?id=<pay_…>&k=<ADMIN_TOKEN>`.
+   It shows that payment as Dodo holds it; the `email` under `customer` is
+   the address to search for.
+2. **Check what the policy allows** (the list above): is it their first
+   payment, and within 7 days? Dodo's own limit is 30 days from the payment.
+   After that its dashboard refuses, and only Dodo's support can refund:
+   email them from the address your Dodo account is registered with, and
+   give the payment ID. Their address is on Dodo's *Refunds* help page.
+3. **See how much of that purchase was used.** On the customer's page, open
+   the **Credits** tab. Not **Wallets**: that one is money. **Recent
+   Transactions** lists the credits the purchase added, every use since, and
+   the running balance. For a first payment the sum is simple: what the
+   purchase gave (20 for the Pack or Starter, 50 for Standard, 120 for Pro)
+   minus the **Available Balance** now is what they used. Roughcut spends the
+   5 free monthly credits first, and those never appear in Dodo, so they
+   never count. A failed video's credits come back by themselves and show as
+   a plus line, so they don't count either.
+4. **Cancel the plan, if it is a subscription.** The Pack is one-time: skip
+   this step. On the customer's page, **Active Subscriptions** → click the
+   plan → cancel it.
+   - Refunding a first payment in full: cancel **immediately**, so it can
+     never renew.
+   - Not refunding (a renewal), or they only want to stop: cancel **at the
+     next billing date**. The plan runs to the end of the month they paid
+     for, then stops, and their credits stay usable until then.
+
+   Customers can also cancel themselves: Plans → **Manage plan** in
+   Roughcut's popup, or the link in their receipt email.
+5. **Refund.** In **Transactions History**, press **Initiate Refund** on the
+   payment. Choose **Full refund**, or **Partial refund** with the amount to
+   give back. Type a reason of at least 5 characters (for example "First
+   payment, refund policy") and confirm. Dodo emails the customer a receipt,
+   and the money goes back to the card or account they paid with, usually
+   within 3 to 15 business days. Wait until the refund shows *succeeded*. If
+   Dodo refuses it:
+   - *Balance too low*: Dodo pays refunds out of your Dodo balance (Payouts
+     → Balances), not out of the payment, and keeps its fees. Wait for more
+     payments to come in, or, if it can't wait, email Dodo support with the
+     payment ID.
+   - *More than 30 days*: email Dodo support.
+   - *A refund is already in progress* on this payment: wait for it to finish.
+6. **Remove that purchase's unused credits.** Back on the **Credits** tab,
+   look at the **Available Balance**. If it still holds the refunded
+   purchase's credits, press **Apply Credit/Debit** → **Debit**. The amount
+   is what the purchase gave minus what step 3 found used, and never more
+   than the balance. Reason: "Refund of pay_…". Remove only that purchase's
+   credits: credits from any other purchase stay. After a small *partial*
+   refund, for goodwill, usually remove nothing. **Passes when:** the balance
+   dropped by exactly that amount, and within a minute the customer's popup
+   shows the new figure. Videos they already summarized stay theirs and still
+   reopen free. If the payment is listed under *could not be linked* on the
+   admin page, press **Dismiss** on it.
+7. **Reply to the customer.** For a refund:
+
+   ```
+   Hi <name>,
+
+   I've refunded your Roughcut payment of <amount>. It goes back to the
+   card or account you paid with, usually within 3 to 15 business days,
+   depending on your bank. Dodo Payments, who handle our billing, has
+   emailed you the receipt. <I've also cancelled your <plan> plan, so you
+   won't be charged again.> Your 5 free credits a month are still there if
+   you want them.
+
+   Sorry Roughcut wasn't right for you, and thanks for trying it.
+
+   Roughcut support
+   ```
+
+   For a renewal you are not refunding:
+
+   ```
+   Hi <name>,
+
+   Renewals aren't refunded (rough-cut.in/refunds), but I've cancelled your
+   <plan> plan, so you won't be charged again. Your credits stay usable
+   until <date>.
+
+   Roughcut support
+   ```
+
+**A customer disputes a payment (a chargeback).** Dodo emails you, and the
+dispute appears in Dodo → **Transactions → Disputes**, tab **Needs
+response**. Dodo takes the disputed amount and a dispute fee out of your
+balance as soon as it opens. You have **10 days**, until the **Respond by**
+date; no answer means the customer wins. The server does nothing on a
+dispute either.
+
+1. Open the dispute and read the reason.
+2. If the customer is right (a charge they didn't make, or a refund we
+   owed): press **Accept dispute**. That returns their money. Don't refund as
+   well: a refund on a disputed payment fails anyway.
+3. If they used what they paid for: press **Counter dispute** and send
+   everything at once, because evidence can be sent only once (up to 10
+   files of 5 MB each). Send the receipt; the customer's **Credits** tab
+   showing their uses after the payment, with dates; your emails with them;
+   and rough-cut.in/refunds and rough-cut.in/terms. A saved draft with at
+   least one file is sent by Dodo itself in the last 3 hours before the
+   deadline.
+4. Either way, do steps 4 and 6 of the refund runbook: cancel the
+   subscription if it is still active (Dodo may have cancelled it already),
+   and remove that purchase's unused credits. If you win, give them back with
+   **Apply Credit/Debit** → **Credit**.
+
+**Dodo's webhook log shows 409 "wrong business".** The server refuses a
+webhook that is signed with its secret but comes from a different Dodo
+business or mode: a test endpoint's secret on a live server, or the other way
+round. It answers 409 *wrong business*. Dodo shows each of those deliveries
+as failed and retries it for about a day (8 tries over about 28 hours), and
+the admin page warns under **Webhooks and purchases**. Nothing in those
+messages is applied: purchases reach accounts only if the backup check finds
+them, and plan changes and cancellations are missed. To fix it:
+
+1. Check `DODO_MODE` in `worker/wrangler.toml`: that is the mode the server
+   should be in.
+2. Make `DODO_BUSINESS_ID` in `worker/wrangler.toml` and the webhook signing
+   secret belong to that same mode. For the secret, open that mode's
+   endpoint in Dodo → Developer → Webhooks, copy its **Signing secret**, and
+   run `npx wrangler secret put DODO_WEBHOOK_SECRET`. For the business ID,
+   compare it with the one Dodo shows in that mode.
+3. `npx wrangler deploy`
+4. In Dodo → Developer → Webhooks → the endpoint → **More actions** →
+   **Recover failed messages**, pick a starting point from before the first
+   409 (for example *3 days ago*) and press **Recover**. It also works after
+   Dodo has stopped retrying, as far back as two weeks.
+
+**Passes when:** the endpoint's **Logs** show 200 for the recovered messages
+and for new ones, and the admin page's warning has gone.
+
+**Admin page warnings.** Two warnings under **Service** point at a problem
+outside Dodo:
+
+- **Calls from an extension ID the server does not allow.** A copy of
+  Roughcut with an extension ID that is not in `ALLOWED_EXTENSION_IDS`
+  called the server and was refused. The line names only the last refused
+  ID. Compare it with the store item's ID (Developer Dashboard → the item;
+  it is also in the store address).
+  - It is the store ID and that ID is not in `ALLOWED_EXTENSION_IDS` yet:
+    every store user is being refused. Add it to `ALLOWED_EXTENSION_IDS` in
+    `worker/wrangler.toml`, keeping the dev ID, and deploy (section 2).
+  - It is the store ID and you have already added it and deployed: the line
+    turns grey and says *That ID is now in ALLOWED_EXTENSION_IDS … this is
+    fixed*. If it stays red, the ID in `wrangler.toml` differs from the
+    store's: check it letter by letter and deploy again.
+  - Any other ID is someone's own unpacked copy (the code is public, and
+    each unpacked copy gets its own ID). Ignore it; the server already
+    refuses it. That red line goes away 30 days after its last refused call.
+- **Gemini is refusing videos for billing or limits.** Google refused the
+  server's AI calls: billing is off, a payment failed, prepaid credit ran
+  out, a rate or spend limit was reached, or the API key was refused. The
+  warning quotes what Gemini said. Meanwhile each new video fails without
+  being charged: the panel says *No response. Try again. No credits used.*,
+  and the credits go back (a paid give-back Dodo doesn't take at once is
+  retried by the 10-minute job). A failed Combine is given back too. A video
+  already in the shared cache still works and is charged as usual. Check
+  Google AI Studio → **Billing** (billing account active, payment fine,
+  prepaid credit left), then AI Studio → **Rate limits** (a limit at 100%,
+  or the spend limit per 10 minutes for your tier). When it is fixed,
+  summarize one short video you have never summarized. It should take a
+  minute or so; a summary back within seconds came from the shared cache and
+  did not ask Gemini, so try another video. Once a new video has been read,
+  the line turns grey and says *so it looks fixed*. If it stays red after
+  your test video worked, reload the admin page.
 
 **Deleting an account.** The privacy policy promises deletion within 30 days of
-a request to support@. From `worker/`:
+a request to support@. From `worker/`, back up first (see *Backup*):
 
 ```bash
-scripts/delete-account.sh <google-uid>
+npm run db:backup && scripts/delete-account.sh <google-uid>
 ```
 
 It prints the Dodo customer id first — Dodo holds the buyer's name and payment
@@ -614,7 +912,9 @@ removes every row and tombstones a hash of the uid so a still-valid session
 token cannot recreate the account. A fresh Google sign-in lifts the tombstone
 (it blocks old tokens, not the person), and tombstones expire after 60 days.
 The rows include the account's free-video count, so someone who signs in again
-in the same month starts with 5 free credits.
+in the same month starts with 5 free credits. Copies of the account in
+database backups go when the monthly clean-up deletes those backups, before
+they are 90 days old as long as you never skip a month (see *Backup*).
 
 **Spend ceiling.** `DAILY_CALL_CAP` in `wrangler.toml` is the most free Gemini
 calls the Worker will make in a day, and therefore the most the free tier can

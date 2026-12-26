@@ -481,6 +481,9 @@ const badge = async () => (await kit.worker(browser)).evaluate(() => chrome.acti
     check('O2 with Copy, Download and the videos it came from', JSON.stringify(synth.buttons) === '["Copy","Download"]' && synth.sources.length === 2
       && synth.sources.every(([t, h]) => t && /^https:\/\/www\.youtube\.com\/watch\?v=/.test(h)), synth);
     check('O3 it cost 1 credit', await freeOf('picker') === 4 && (await calls('picker')).length === 1);
+    const sent = ((await calls('picker'))[0] || {}).fields || [];
+    check('O3b it sent only each video\'s title and summary text: no channel, no video ID', sent.length === 2
+      && sent.every(f => JSON.stringify(f.entry) === '["summary","title"]' && JSON.stringify(f.summary) === '["fullSummary","takeaways"]'), sent);
     await p.screenshot({ path: path.join(SHOTS, 'journey-9-overview.png') });
     await p.click('#nav-back');
     await kit.sleep(600);

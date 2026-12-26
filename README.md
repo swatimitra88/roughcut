@@ -74,7 +74,7 @@ Roughcut has three parts, all in this repository:
 - **KV (Cloudflare's simple storage):** the finished summaries, plus short-lived markers the server uses while it works.
 - **Dodo Payments:** paid credit balances. Dodo's figure is the real one: the server spends credits from Dodo on each video.
 
-**No video data is sent.** The extension never downloads or stores video. For a summary it sends only the video's ID, its length and YouTube's "most replayed" markers. The server turns the ID into a YouTube link, and Gemini reads the video from YouTube directly. Combine is the one exception: it sends the titles, channel names and summaries of the videos you picked, for that one request.
+**No video data is sent.** The extension never downloads or stores video. For a summary it sends only the video's ID, its length and YouTube's "most replayed" markers. The server turns the ID into a YouTube link, and Gemini reads the video from YouTube directly. Combine is the one exception: it sends the titles and summaries of the videos you picked, for that one request.
 
 ## What's in this repository
 
@@ -90,7 +90,7 @@ Roughcut has three parts, all in this repository:
 | `store/` | The Chrome Web Store listing text, screenshots and promo tile |
 | `tools/local-test/` | Automated browser tests against a stand-in server. Free: nothing reaches Google sign-in, the AI or payments. `owner-flow.js` does open real YouTube pages. ([README](tools/local-test/README.md)) |
 | `tools/e2e/` | End-to-end run against the real server, with screenshots of every screen. Uses real credits and needs a signed-in Google account. ([README](tools/e2e/README.md)) |
-| `tools/worker-test/` | Runs the real server code in Node against a stand-in Dodo and an in-memory database: how a purchase reaches its account (webhook, backup check, admin Link) and what the setup check says about the webhook. Needs Node 22.13 or later. |
+| `tools/worker-test/` | Runs the real server code in Node against a stand-in Dodo and an in-memory database: how a purchase reaches its account (webhook, backup check, admin Link), what the setup check says about the webhook, and the admin page's warnings for Gemini refusals and unknown extension IDs. Needs Node 22.13 or later. |
 | `SETUP.md` | How to set everything up: store item, Google sign-in, server secrets, payments, store privacy fields |
 | `LAUNCH-CHECKLIST.md` | What must be true before submitting and before real money, each with a pass/fail test and the proof to keep |
 
@@ -175,11 +175,10 @@ This builds the extension and writes `roughcut.zip`, ready to upload to the Chro
 
 **Still to do before launch**
 - Make a test purchase in test mode and check the credits arrive.
-- Switch payments to live mode.
 - Fill in the store's privacy section and reviewer notes.
 - Move Google sign-in from testing to production.
-- Point the website's "Add to Chrome" button at the store page.
-- Submit for review.
+- Submit for review, with payments still in test mode (the reviewer notes say nothing is charged) and automatic publishing off.
+- Once the store approves: switch payments to live mode, point the website's "Add to Chrome" button at the store page, then publish.
 
 Details for each are in [SETUP.md](SETUP.md); [LAUNCH-CHECKLIST.md](LAUNCH-CHECKLIST.md) says what passing looks like.
 

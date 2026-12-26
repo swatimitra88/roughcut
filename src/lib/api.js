@@ -121,9 +121,28 @@ async function remember(next) {
 
 // priced: the credits shown at the press. The server refuses (PRICE_CHANGED)
 // rather than charge more than that; left out, it charges what it measures.
+// Of each replay hotspot the server reads only where it starts and ends.
 export const analyze = (videoId, { durationSec, priced, hotspots } = {}) =>
-  post('analyze', { videoId, durationSec: durationSec || undefined, priced: priced || undefined, hotspots: hotspots || [] });
-export const synthesize = (entries) => post('synthesize', { entries });
+  post('analyze', {
+    videoId, durationSec: durationSec || undefined, priced: priced || undefined,
+    hotspots: (Array.isArray(hotspots) ? hotspots : []).map(h => ({ startSec: h?.startSec, endSec: h?.endSec })),
+  });
+
+// Only what the server reads to build an overview, nothing else from the
+// library: each video's title, and from its summary the takeaways (it reads
+// the first six) and the full summary. The order is kept, because the
+// overview names its sources by position. The video ID and channel stay in
+// the browser, where the saved overview still lists them.
+const COMBINE_TAKEAWAYS = 6;
+export const synthesize = (entries) => post('synthesize', {
+  entries: (Array.isArray(entries) ? entries : []).map(e => ({
+    title: typeof e?.title === 'string' ? e.title : '',
+    summary: {
+      takeaways: Array.isArray(e?.summary?.takeaways) ? e.summary.takeaways.slice(0, COMBINE_TAKEAWAYS) : [],
+      fullSummary: typeof e?.summary?.fullSummary === 'string' ? e.summary.fullSummary : '',
+    },
+  })),
+});
 export const checkout = (plan) => post('checkout', { plan });
 export const portal = () => post('portal', {});
 

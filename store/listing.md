@@ -32,10 +32,12 @@ in English, whatever language the video is in.
 
 Your library lives in your browser, and each Google account has its own: signing
 out hides it from the next person on that computer, and signing back in brings
-it back. Every summary you've made is a click away in the popup: search it,
-group videos into collections, save videos to summarize later, or combine
-several summaries into one overview. Export anything as text or Markdown, or
-keep your whole library as files in a folder on your computer.
+it back. Your summaries are a click away in the popup: search them, group
+videos into collections, save videos to summarize later, or combine several
+summaries into one overview. The library holds 500 summaries; past that, the
+oldest ones not filed in a collection make room for new ones. Export anything
+as text or Markdown, or keep your whole library as files in a folder on your
+computer.
 
 Sign in with Google and get 5 free credits a month. A video costs 1 credit for
 every 30 minutes of its length, and the price shows right under the Summarize
@@ -75,26 +77,55 @@ Summarizes the YouTube video you are watching into key takeaways, clickable chap
 
 **Remote code:** No. All code ships in the package; the API returns data only.
 
-**Data collected** (tick these): Personally identifiable information (the email address and Google account ID of every user, received at the Google sign-in everyone completes before their first video) · Website content (the ID of each YouTube video you ask to analyze, and the titles and summaries of videos you combine).
+**Data collected** (tick these four, and nothing else):
+- **Personally identifiable information:** the email address and Google account ID of every user, received at the Google sign-in everyone completes before their first video.
+- **Financial and payment information:** for buyers, the plan, its status and renewal date, the credit balance, and Dodo Payments' customer ID and payment IDs. Card and billing details go to Dodo only; we never see them.
+- **Web history:** the server keeps which YouTube videos each account analyzed, and when, so a video already paid for reopens free.
+- **Website content:** the ID, length and public replay timings of each YouTube video you ask to analyze, and the titles and summaries of the videos you combine.
 
 Leave **Location** unticked: the IP address is used only briefly by Cloudflare's rate limiter and is never stored, not even as a hash. That is true only once the Worker that dropped the per-network free cap is deployed and `migrations/0008_signin_free.sql` has run (SETUP.md, *Migration, once*).
 
 **Certifications:** all three Limited Use statements apply and are true — see rough-cut.in/privacy.
+They depend on Gemini's paid service: on the free tier Google may use what we
+send to improve its products. Turn on billing in AI Studio before you submit.
 
 **Privacy policy URL:** https://rough-cut.in/privacy
 
 ## Test instructions
 
 Paste into the item's test instructions field, so the reviewer is not stopped by
-the sign-in on the first video:
+the sign-in on the first video. Before you paste, open both links and check they
+still play. Checkout must still be in Dodo's test mode while the review runs; if
+you switch to live first, change the "Plans" paragraph.
 
 ```
-No test account is needed: any Google account works. Open any regular YouTube
-video (not a Short) and the Roughcut panel appears beside it. Press Summarize. The first time, Roughcut
-asks you to sign in with Google; it receives only your email address and Google
-account ID. Each video produces its summary, chapters and clips together. Each
-Google account gets 5 free credits a month, and a video costs 1 credit for every
-30 minutes of its length. Summarize two videos under 30 minutes, then open the toolbar popup, select
-both in the library and press Combine (one credit). That covers every feature.
-No purchase is needed to test anything.
+No test account is needed: any Google account works.
+
+1. Open https://www.youtube.com/watch?v=MMmOLN5zBLY (TED-Ed, "The benefits
+   of a bilingual brain", 5 min). The Roughcut panel appears beside the video.
+2. Press Summarize. The first time, a Google window asks you to sign in.
+   Roughcut receives only the account's email address and Google account ID.
+   The summary then starts by itself and can take a minute or two. The
+   Summary, Chapters and Clips tabs fill in together.
+3. Do the same on https://www.youtube.com/watch?v=2W85Dwxx218 (TED-Ed, "Why
+   do we dream?", 6 min).
+4. Click the Roughcut icon in the Chrome toolbar (in the puzzle-piece menu if
+   it is not pinned). Both videos are in the library. Tick the box beside each
+   one, then press Combine 2. One overview of both videos opens.
+
+Credits: each Google account gets 5 free credits a month. A video costs
+1 credit for every 30 minutes of its length, and Combine costs 1, so this
+test uses 3. Summarizing the same video again costs nothing. If you need
+more credits for the review, write to support@rough-cut.in.
+
+Collections: in the popup, click a summary to open it, press + New, type a
+name and press Enter, then click the new collection's name to file the
+summary in it. The collection bar above the library list appears once the
+library holds 10 videos, or as soon as one collection exists.
+
+Plans: the plan buttons (popup > gear icon > Plans) open a Dodo Payments
+checkout page. During review, checkout runs in Dodo's test mode, so nothing
+is charged. No purchase is needed to review any feature.
+
+Support: support@rough-cut.in
 ```

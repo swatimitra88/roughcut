@@ -805,6 +805,8 @@ async function combineSelected() {
   const startOwner = await currentOwner();
   let res = null;
   try {
+    // The ID and channel are for the overview saved here; only each title
+    // and summary go on to the server (api.synthesize).
     res = await chrome.runtime.sendMessage({
       type: 'SYNTHESIZE',
       entries: picked.map(e => ({ videoId: e.videoId, title: e.title, channel: e.channel, summary: e.summary })),

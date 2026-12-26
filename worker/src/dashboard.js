@@ -56,6 +56,11 @@ button.act:focus-visible,input.em:focus-visible{outline:2px solid var(--em2);out
 <h1>Consumption</h1>
 <p class="sub" id="stamp">loading…</p>
 <div class="grid" id="cards"></div>
+<h2>Service</h2>
+<div class="pay">
+<div class="line" id="svc-gemini">Gemini billing and limits: loading…</div>
+<div class="line" id="svc-ext">Calls from unknown extension IDs: loading…</div>
+</div>
 <h2>Payments</h2>
 <div class="pay">
 <div class="line" id="pay-setup">Setup check: asking Dodo…</div>
@@ -118,7 +123,9 @@ function paintHooks(p) {
     const at = Date.parse(p.lastOtherBusiness.at);
     if (!p.lastWebhook || at >= Date.parse(p.lastWebhook.at)) {
       warn = true;
-      bits.push('<span class="note">Webhooks signed for another Dodo business arrived ' + ago(p.lastOtherBusiness.at) + ': a test secret in live, or the other way round. Check DODO_WEBHOOK_SECRET and DODO_BUSINESS_ID.</span>');
+      bits.push('<span class="note">Webhooks signed for another Dodo business arrived ' + ago(p.lastOtherBusiness.at) + '. The server refuses them, so Dodo shows them as failed and keeps retrying for about a day. ' +
+        'To fix: check that DODO_BUSINESS_ID in worker/wrangler.toml and the webhook signing secret (DODO_WEBHOOK_SECRET) are for the same Dodo mode (test or live), and deploy. ' +
+        'Then, on Dodo&#39;s webhook page, use Recover failed messages.</span>');
     } else if (Date.now() - at < 7 * 86400000) {
       bits.push('<span class="note">Webhooks for another Dodo business arrived ' + ago(p.lastOtherBusiness.at) + '; this business&#39;s own have arrived since, so it looks fixed.</span>');
     }
@@ -135,6 +142,59 @@ function paintHooks(p) {
   const none = !p.lastWebhook && !warn;
   setLine('pay-hooks', warn ? 'bad' : none ? '' : 'good',
     '<b class="h">Webhooks and purchases: ' + (warn ? 'needs a look' : none ? 'no webhook has arrived yet' : 'working') + '</b><br>' + bits.join('<br>'));
+}
+
+// Counts are written at most once a minute per Worker instance, so they can
+// come out low, never high: "at least".
+function paintHealth(h) {
+  if (!h || !h.ready) {
+    const wait = '<span class="note">not recorded until the 0010 database step has run (SETUP.md, Operations).</span>';
+    setLine('svc-gemini', '', '<b>Gemini billing and limits:</b> ' + wait);
+    setLine('svc-ext', '', '<b>Calls from unknown extension IDs:</b> ' + wait);
+    return;
+  }
+  const since = iso => iso ? Date.now() - Date.parse(iso) : Infinity;
+  const times = n => n + (n === 1 ? ' time' : ' times');
+  const g = h.geminiLimit, day = h.geminiLimitDay;
+  // A new video read after the last refusal: Gemini works again. Like the
+  // webhook note, the warning is only a fault while it is the latest word.
+  const readSince = g && h.lastVideoRead && Date.parse(h.lastVideoRead) > Date.parse(g.at);
+  if (g && since(g.at) < 86400000) {
+    const today = new Date(Date.now()).toISOString().slice(0, 10);
+    const n = day ? day.count : g.count;
+    const when = day && day.what !== today ? 'on ' + esc(day.what) + ' (UTC)' : 'today (UTC)';
+    if (readSince) {
+      setLine('svc-gemini', '', '<b>Gemini billing and limits:</b> <span class="note">refused at least ' + times(n) + ' ' + when +
+        ', the last ' + ago(g.at) + '. A new video was read after that (' + ago(h.lastVideoRead) + '), so it looks fixed. ' +
+        'If new videos still fail now and then, check Rate limits in Google AI Studio. Gemini said: ' + esc(g.what) + '</span>');
+    } else {
+      setLine('svc-gemini', 'bad', '<b class="h">Gemini is refusing videos for billing or limits</b><br>' +
+        'Refused at least ' + times(n) + ' ' + when + ', the last ' + ago(g.at) + '. ' +
+        'Every new video fails while this lasts (videos already in the shared cache still open). ' +
+        'Gemini said: <span class="note">' + esc(g.what) + '</span><br>' +
+        'What to do: Check Google AI Studio → Billing (billing on, spend cap, prepaid balance) and Rate limits. ' +
+        '<span class="note">Once a new video has been read, this line turns grey.</span>');
+    }
+  } else if (g && since(g.at) < 7 * 86400000) {
+    setLine('svc-gemini', '', '<b>Gemini billing and limits:</b> <span class="note">none in the last 24 hours. The last refusal was ' +
+      ago(g.at) + '. Gemini said: ' + esc(g.what) + '</span>');
+  } else {
+    setLine('svc-gemini', '', '<b>Gemini billing and limits:</b> <span class="note">none</span>');
+  }
+  const x = h.unknownExtension;
+  if (x && since(x.at) < 30 * 86400000 && x.allowedNow) {
+    // The server now allows that ID, so its calls work: nothing to do.
+    setLine('svc-ext', '', '<b>Calls from unknown extension IDs:</b> <span class="note">the last refused call came from ' +
+      esc(x.what) + ', ' + ago(x.at) + '. That ID is now in ALLOWED_EXTENSION_IDS, so its calls work and this is fixed.</span>');
+  } else if (x && since(x.at) < 30 * 86400000) {
+    setLine('svc-ext', 'bad', '<b class="h">Calls from an extension ID the server does not allow</b><br>' +
+      'The last refused call came from <b>' + esc(x.what) + '</b>, ' + ago(x.at) + '. ' +
+      'Calls from IDs not on the list were refused at least ' + times(x.count) + ' so far. Whoever uses that copy cannot read any video.<br>' +
+      'If this is the store version&#39;s ID, add it to ALLOWED_EXTENSION_IDS in worker/wrangler.toml and deploy. ' +
+      '<span class="note">Once that ID is allowed, this line turns grey. Otherwise it stays for 30 days after the last refused call.</span>');
+  } else {
+    setLine('svc-ext', '', '<b>Calls from unknown extension IDs:</b> <span class="note">none</span>');
+  }
 }
 
 function paintUnlinked() {
@@ -224,6 +284,7 @@ fetch('/admin/stats?k=' + encodeURIComponent(q))
           '</td><td>' + money(r.cost) + '</td></tr>').join('')
       : '<tr><td colspan="8" style="color:var(--dim)">No activity recorded yet.</td></tr>';
 
+    paintHealth(d.health);
     paintHooks(d.payments);
 
     document.getElementById('foot').textContent =
