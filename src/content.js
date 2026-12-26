@@ -231,7 +231,7 @@ async function buildSidebar() {
           <p id="yt-sum-plans-error" class="yt-sum-plans-error" aria-live="polite" hidden></p>
           <p class="yt-sum-plans-note">Prices include tax · Unused monthly credits don't carry over · Cancel anytime</p>
           <p class="yt-sum-plans-note">1 credit per 30 min of video · Packs last a year</p>
-          <p class="yt-sum-plans-note"><a href="https://rough-cut.in/terms" target="_blank" rel="noopener">Terms</a> · <a href="https://rough-cut.in/refunds" target="_blank" rel="noopener">Refunds</a> · Checkout by Dodo Payments</p>
+          <p class="yt-sum-plans-note"><a href="https://rough-cut.in/terms" target="_blank" rel="noopener">Terms</a> · Checkout by Dodo Payments</p>
           <div class="yt-sum-plans-foot">
             <button id="yt-sum-plans-back" class="yt-sum-ghost" type="button">Not now</button>
           </div>
