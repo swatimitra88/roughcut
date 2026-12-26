@@ -93,39 +93,19 @@ send to improve its products. Turn on billing in AI Studio before you submit.
 
 ## Test instructions
 
-Paste into the item's test instructions field, so the reviewer is not stopped by
-the sign-in on the first video. Before you paste, open both links and check they
-still play. Checkout must still be in Dodo's test mode while the review runs; if
-you switch to live first, change the "Plans" paragraph.
+Paste into Access → Test instructions → *Additional instructions* (the box takes
+500 characters; this is 491). Leave Username and Password empty: any Google
+account works, but only once Google sign-in is *In production* (checklist S8).
+Before you paste, open both links and check they still play. Checkout must still
+be in Dodo's test mode while the review runs; if you switch to live first, change
+the last-but-one line.
 
 ```
-No test account is needed: any Google account works.
-
-1. Open https://www.youtube.com/watch?v=MMmOLN5zBLY (TED-Ed, "The benefits
-   of a bilingual brain", 5 min). The Roughcut panel appears beside the video.
-2. Press Summarize. The first time, a Google window asks you to sign in.
-   Roughcut receives only the account's email address and Google account ID.
-   The summary then starts by itself and can take a minute or two. The
-   Summary, Chapters and Clips tabs fill in together.
-3. Do the same on https://www.youtube.com/watch?v=2W85Dwxx218 (TED-Ed, "Why
-   do we dream?", 6 min).
-4. Click the Roughcut icon in the Chrome toolbar (in the puzzle-piece menu if
-   it is not pinned). Both videos are in the library. Tick the box beside each
-   one, then press Combine 2. One overview of both videos opens.
-
-Credits: each Google account gets 5 free credits a month. A video costs
-1 credit for every 30 minutes of its length, and Combine costs 1, so this
-test uses 3. Summarizing the same video again costs nothing. If you need
-more credits for the review, write to support@rough-cut.in.
-
-Collections: in the popup, click a summary to open it, press + New, type a
-name and press Enter, then click the new collection's name to file the
-summary in it. The collection bar above the library list appears once the
-library holds 10 videos, or as soon as one collection exists.
-
-Plans: the plan buttons (popup > gear icon > Plans) open a Dodo Payments
-checkout page. During review, checkout runs in Dodo's test mode, so nothing
-is charged. No purchase is needed to review any feature.
-
-Support: support@rough-cut.in
+No account needed: any Google account works.
+1. Open https://www.youtube.com/watch?v=MMmOLN5zBLY. The Roughcut panel appears beside the video.
+2. Press Summarize and sign in with Google when asked. Summary, Chapters and Clips fill in.
+3. Repeat on https://www.youtube.com/watch?v=2W85Dwxx218.
+4. Click the Roughcut toolbar icon. Tick both videos, press Combine 2.
+5 free credits a month per account; this uses 3. Plans checkout is in test mode: nothing is charged.
+Help: support@rough-cut.in
 ```
